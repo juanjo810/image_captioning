@@ -171,7 +171,11 @@ function el(tag, attrs, children) {
   for (const child of [].concat(children || [])) if (child) node.append(child);
   return node;
 }
-function storageKey(annotator) { return "plaus:" + STUDY.study_id + ":" + annotator; }
+// Un estudio dividido en partes lleva STUDY.part: cada parte guarda su progreso y nombra
+// sus ficheros por separado, pero exporta el mismo study_id, que es el de la clave.
+const PART = STUDY.part || "";
+function storageKey(annotator) { return "plaus:" + STUDY.study_id + (PART ? ":" + PART : "") + ":" + annotator; }
+function fileStem() { return STUDY.study_id + (PART ? "_" + PART : "") + "_" + state.annotator; }
 function save() {
   try { localStorage.setItem(storageKey(state.annotator), JSON.stringify(state)); storageOk = true; }
   catch (err) { storageOk = false; }
@@ -234,11 +238,11 @@ function exportCsv() {
       if (r && r.p) rows.push([STUDY.study_id, state.annotator, position + 1, image.image_id, "sound", s.id, s.name, r.p, r.reason || ""].concat(tail));
     }
   });
-  download(STUDY.study_id + "_" + state.annotator + ".csv", rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n", "text/csv;charset=utf-8");
+  download(fileStem() + ".csv", rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n", "text/csv;charset=utf-8");
 }
 function exportBackup() {
   stopClock(); visitStart = Date.now(); save();
-  download(STUDY.study_id + "_" + state.annotator + "_backup.json", JSON.stringify(state), "application/json");
+  download(fileStem() + "_backup.json", JSON.stringify(state), "application/json");
 }
 
 // ---------- pantallas ----------
@@ -267,7 +271,7 @@ function renderLogin(message) {
   const begin = () => {
     const name = input.value.trim().replace(/[^A-Za-z0-9_-]/g, "");
     if (!name) { warn.textContent = "Escribe tu código de anotador para empezar."; input.focus(); return; }
-    start(load(name) || { study_id: STUDY.study_id, annotator: name, started: new Date().toISOString(), answers: {} });
+    start(load(name) || { study_id: STUDY.study_id, part: PART, annotator: name, started: new Date().toISOString(), answers: {} });
   };
   input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); begin(); } });
   // Sin <form>: el envío de formularios es lo primero que bloquea un navegador que aísla la página.
@@ -289,6 +293,7 @@ function renderLogin(message) {
     f.text().then((text) => {
       const data = JSON.parse(text);
       if (data.study_id !== STUDY.study_id || !data.annotator || !data.answers) throw new Error("no corresponde a este estudio");
+      if ((data.part || "") !== PART) throw new Error("es de otra parte del estudio");
       start(data);
     }).catch((err) => renderLogin("No se pudo cargar la copia de seguridad: " + err.message));
   });

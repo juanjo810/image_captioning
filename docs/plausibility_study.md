@@ -81,48 +81,103 @@ python -m scripts.evaluation.sample_representativeness \
 
 Compara la proporción de referencias vacías, los nodos de referencia por imagen, las categorías AudioSet de primer nivel que toca la referencia, el F1 automático y el número de nodos de cada sistema, y el grupo de escena. Para cada característica da la media en la población, la media en la muestra y un p de Monte Carlo: la proporción de subconjuntos aleatorios del mismo tamaño cuya media se aleja de la población al menos tanto como la de la muestra. Con unas cuarenta características, dos o tres por debajo de 0,05 son lo esperable por azar; el resumen las cuenta. En las variables de los estratos la muestra coincide con la población por construcción; lo informativo es el resto. La tabla de `summary.md` sirve tal cual para el apéndice del artículo.
 
+### Dividir el estudio en partes
+
+Una división en partes sirve para repartir una valoración más entre anotadores que no pueden hacer el estudio entero. Las partes tienen el mismo tamaño y conservan los estratos:
+
+```bash
+python -m scripts.evaluation.split_plausibility_study \
+  --page outputs/plausibility_v2/annotate_main.html \
+  --key outputs/plausibility_v2/key_main.json \
+  --parts 2 --seed 0
+```
+
+De la clave solo se leen los estratos de cada imagen. En lugar de `--key` se pueden pasar `--per-image` y `--scene-per-image`, y los estratos se recalculan como en el generador. Dentro de cada estrato las imágenes se barajan con la semilla y se reparten por turno, así que cada parte es a su vez una muestra estratificada de la evaluación.
+
+Escribe, junto a la página original, una página por parte (`annotate_main_part1.html`, …), la lista de imágenes de cada una y la tabla de estratos por parte. Las páginas de las partes conservan el identificador del estudio, de modo que sus CSV se analizan con la misma clave y el mismo comando; solo cambian el nombre del fichero que exportan (`plausibility_v2_main_part1_<código>.csv`) y guardan su progreso por separado. Las listas de la división usada en el artículo están en `resources/plausibility_v2/`.
+
+Cómo se usa en el estudio del artículo, fijado antes de anotar:
+
+- **Dos anotadores hacen las 300 imágenes**, con `annotate_main.html`.
+- **Otros dos hacen una mitad cada uno:** uno la parte 1 y otro la parte 2. Entre los dos dan la tercera valoración de cada imagen.
+- **Con tres valoraciones decide la mayoría.** Equivale a que el tercero decida donde los dos primeros no coinciden; donde coinciden, su respuesta no cambia el resultado.
+- **Quien hace una parte sigue el orden de la página, sin saltar imágenes.** La página baraja las imágenes con el código del anotador, así que, si no llega al final, las que completó son un subconjunto al azar de su parte. Las imágenes sin tercera valoración se quedan con dos y sus desacuerdos se resuelven con la regla de empate.
+- **El estudio son las 300 imágenes.** La división no cambia la muestra ni las métricas; solo decide quién da la tercera valoración de cada imagen.
+
+Lo que no se hace es dar a cada anotador una parte distinta sin que nadie las haga todas. Cada imagen tendría una sola valoración: no se podría medir el acuerdo ni aplicar la regla de consenso, y el efecto del anotador se confundiría con el de las imágenes.
+
+Una división también permite anotar por etapas: todos hacen la parte 1, que es por sí sola una muestra estratificada de la evaluación, y la parte 2 solo si da tiempo. No es el diseño del artículo. Con 150 imágenes en lugar de 300 los intervalos son 1,4 veces más anchos y los grupos de escena pequeños quedan con una a cuatro imágenes.
+
 ### Anotadores
 
-En el estudio del artículo anotan dos de los autores. Es una limitación y hay que declararla. Lo que la acota:
+En el estudio del artículo hay cuatro anotadores:
+
+| Código | Qué anota | Qué sabe del diseño |
+| --- | --- | --- |
+| **A1** | El piloto y las 300 imágenes | Es el autor que coordina el estudio: prepara el paquete y ejecuta el análisis. Sabe que hay ítems aleatorios y cómo se forma el pool. |
+| **A2** | El piloto y las 300 imágenes | Nada. Solo recibe su paquete y la guía de la Parte 2; no se le cuenta el diseño ni se le enseña la Parte 1 de este documento. |
+| **A3** | El piloto y la parte 1 (150 imágenes) | Como A2. |
+| **A4** | El piloto y la parte 2 (150 imágenes) | Como A2. |
+
+A1 y A2 son autores del artículo. De A3 y A4 se deja escrito aquí, antes de empezar, si lo son y qué relación tienen con el proyecto: **pendiente de completar**.
+
+Cada imagen tiene así tres valoraciones: la de A1, la de A2 y la de A3 o A4. Es el esquema con que se etiquetó AudioSet: tres evaluadores por segmento y voto por mayoría (Gemmeke et al., 2017, sección 3.1). Allí la tercera valoración solo se pedía cuando las dos primeras no coincidían. Aquí A3 y A4 valoran todos los ítems de sus imágenes sin saber en cuáles hay desacuerdo: el consenso es el mismo y además se puede medir el acuerdo entre los tres.
+
+Que anoten autores es la principal limitación del estudio y hay que declararla. Lo que la acota:
 
 - **No saben qué están juzgando.** Ninguno ve qué sistema propuso cada sonido, ni cuáles son de la pseudo-referencia o aleatorios, ni qué fuente predijo cada etiqueta de escena. Un sesgo a favor del trabajo propio no puede dirigirse a sabiendas a un sistema concreto.
 - **Orden distinto.** Cada anotador ve las imágenes y los ítems barajados con su código.
-- **Anotación independiente.** No comentan casos durante el estudio. Se reporta el acuerdo entre ellos (alfa de Krippendorff).
+- **Anotación independiente.** No comentan casos durante el estudio. Se reporta el acuerdo (alfa de Krippendorff), entre todos y por pares.
 - **Línea base de azar.** Los sonidos aleatorios miden cuánto tiende cada anotador a decir que sí: si los juzgan plausibles a menudo, los juicios son laxos.
-- **Regla conservadora.** Con dos anotadores, un sonido cuenta como plausible solo si lo dicen los dos, y lo mismo para objetos y etiquetas de escena. Se reporta también la lectura contraria, en la que basta uno. Cualquier forma de resolver los desacuerdos da un resultado entre esas dos, así que juntas muestran cuánto dependen las conclusiones de los ítems en que no coinciden.
-- **Resultados ocultos hasta el final.** Mientras dura la anotación, los anotadores solo ven el acuerdo y la lista de desacuerdos del piloto. Las tablas por sistema no se les enseñan hasta que los dos han terminado el estudio.
+- **Mayoría de tres.** Con tres valoraciones no hay empates, y dos de las tres son de anotadores que no conocen el diseño: A1 no decide solo ningún ítem. Su respuesta solo inclina el resultado cuando los otros dos no coinciden entre sí.
+- **Regla conservadora donde falte la tercera valoración.** Si A3 o A4 no completan su parte, sus imágenes pendientes quedan con dos valoraciones. En ellas un sonido cuenta como plausible solo si lo dicen los dos, y lo mismo para objetos y etiquetas de escena. Se reporta también la lectura contraria, en la que basta uno.
+- **Resultados sin A1.** Todas las tablas se repiten sin las respuestas de A1: el consenso es entonces el de A2 con A3 o A4, dos anotadores que no conocen el diseño. Si las conclusiones se mantienen, no dependen de lo que sabe A1.
+- **Resultados solo con A1 y A2.** Son los dos que valoran todas las imágenes. Se reportan con las dos reglas de empate: ítem a ítem, cualquier forma de resolver sus desacuerdos, también la tercera valoración, da un resultado entre esas dos. Juntas muestran cuánto dependen las conclusiones de los ítems en que no coinciden.
+- **Sin resultados por sistema hasta el final.** Como A1 es quien ejecuta el análisis, mientras dura la anotación solo se usa `--agreement-only`, que no calcula nada que dependa de qué sistema propuso cada ítem. El análisis completo del estudio se ejecuta por primera vez cuando todos han terminado. A1 tampoco abre `key_main.json`.
 - **Datos publicados.** Las respuestas de cada anotador se publican con el artículo.
 
-Lo que no se puede descartar: que los dos compartan una idea de qué es plausible que otras personas no tendrían. Afecta a los valores absolutos más que a las comparaciones entre sistemas. Si una tercera persona puede juzgar después solo los ítems en desacuerdo, sin ver las respuestas, se añade sin repetir nada. Es el protocolo con que se etiquetó AudioSet: tres evaluadores por segmento y voto por mayoría, y el tercero solo se pedía cuando los dos primeros no coincidían (Gemmeke et al., 2017, sección 3.1).
+Lo que ya ha ocurrido y también se declara: al probar las herramientas, A1 vio tablas por sistema calculadas sobre las imágenes del piloto, con sus propias respuestas y un segundo anotador sintético. Las imágenes del piloto no entran en los resultados y son distintas de las del estudio.
+
+Lo que no se puede descartar: que los anotadores compartan una idea de qué es plausible que otras personas no tendrían. Afecta a los valores absolutos más que a las comparaciones entre sistemas.
 
 Requisitos: leer inglés con soltura, porque los nombres y las descripciones de los sonidos y las etiquetas de lugar están en inglés. No hace falta formación en audio: se pregunta por plausibilidad cotidiana.
 
-En el artículo se cuenta cuántos son, que son autores y qué parte del sistema conocía cada uno, su formación para la tarea (la guía y el piloto), el tiempo por imagen y el acuerdo.
+En el artículo se cuenta todo lo anterior: cuántos son, cuáles son autores y qué sabía cada uno, cuántas imágenes hizo cada uno y cuántas imágenes tienen tres valoraciones, su formación para la tarea (la guía y el piloto), el tiempo por imagen y el acuerdo.
 
 ### Repartir
 
-A cada anotador se le entrega una carpeta con `annotate_pilot.html`, `annotate_main.html` y la carpeta `images/` al lado, tal como salen. Para sacarla del contenedor se empaqueta sin las claves:
+A cada anotador se le entrega una carpeta con la página del piloto, su página del estudio y la carpeta `images/` al lado, tal como salen. Para sacarlas del contenedor se empaquetan sin las claves:
 
 ```bash
 cd outputs/plausibility_v2
 python -m zipfile -c paquete_anotadores.zip annotate_pilot.html annotate_main.html images
+python -m zipfile -c paquete_anotadores_parte1.zip annotate_pilot.html annotate_main_part1.html images
+python -m zipfile -c paquete_anotadores_parte2.zip annotate_pilot.html annotate_main_part2.html images
 ```
+
+| Anotador | Paquete | Página del estudio |
+| --- | --- | --- |
+| A1 y A2 | `paquete_anotadores.zip` | `annotate_main.html` |
+| A3 | `paquete_anotadores_parte1.zip` | `annotate_main_part1.html` |
+| A4 | `paquete_anotadores_parte2.zip` | `annotate_main_part2.html` |
+
+El paquete de una parte puede llevar la carpeta `images/` entera o solo las imágenes del piloto y de esa parte; la página usa únicamente las suyas. Ningún paquete lleva `key_*.json`.
 
 El zip se descarga y se descomprime en el ordenador del anotador. La página se abre desde ahí con doble clic, en un navegador de escritorio (Chrome, Edge o Firefox); no necesita instalación ni conexión. La dirección del navegador tiene que empezar por `file:///`.
 
 No funciona abierta desde Jupyter ni desde dentro del zip. Jupyter aísla las páginas que sirve, y el navegador bloquea entonces el guardado del progreso y las descargas; la página lo detecta y lo avisa. Dentro del zip no encuentra las imágenes, y también lo avisa.
 
-Cada anotador recibe un código (por ejemplo `A1`, `A2`) y lo usa siempre. La página baraja el orden de las imágenes y de los ítems con ese código, de modo que cada anotador ve un orden distinto y reproducible.
+Cada anotador recibe un código (`A1`, `A2`, `A3`, `A4`) y lo usa siempre, en el piloto y en el estudio. La página baraja el orden de las imágenes y de los ítems con ese código, de modo que cada anotador ve un orden distinto y reproducible.
 
 ### Fases
 
-1. **Piloto.** Los anotadores hacen las 30 imágenes del piloto y envían su CSV. Se revisan juntos los desacuerdos y se ajusta esta guía si hace falta. Las respuestas del piloto no entran en los resultados.
-2. **Estudio.** Cada anotador hace las 300 imágenes por su cuenta, sin comentar casos con los demás, y envía su CSV.
-3. **Análisis.** Acuerdo entre anotadores, consenso y métricas por sistema y por fuente de escena.
+1. **Piloto.** Los cuatro anotadores hacen las 30 imágenes del piloto, cada uno por su cuenta. Se analiza con `--agreement-only`, se revisan juntos los desacuerdos y se ajusta esta guía si hace falta. Las respuestas del piloto no entran en los resultados. Es el único conjunto que valoran los cuatro, así que es también el único en que se puede comparar a A3 con A4.
+2. **Estudio.** A1 y A2 hacen las 300 imágenes; A3, la parte 1; A4, la parte 2. Cada uno por su cuenta, sin comentar casos con los demás, y entrega su CSV. A3 y A4 siguen el orden de la página. Si se quiere mirar cómo va el acuerdo a mitad, también con `--agreement-only`.
+3. **Análisis.** Cuando todos han terminado: acuerdo, consenso y métricas por sistema y por fuente de escena.
 
 ### Qué devuelve cada anotador
 
-El botón «Descargar resultados» genera `plausibility_v2_main_<código>.csv`, con una fila por respuesta:
+El botón «Descargar resultados» genera `plausibility_v2_main_<código>.csv` (en la página de una parte, `plausibility_v2_main_part1_<código>.csv`), con una fila por respuesta:
 
 | Columna | Contenido |
 | --- | --- |
@@ -137,25 +192,49 @@ El botón «Descargar resultados» genera `plausibility_v2_main_<código>.csv`, 
 
 ### Analizar
 
-Los CSV que devuelven los anotadores se guardan en una carpeta (por ejemplo `outputs/plausibility_v2/results/`) y se analizan con la clave. Los ficheros se pasan por nombre, para que no entre ninguno de prueba:
+Los CSV que devuelven los anotadores se guardan en una carpeta (por ejemplo `outputs/plausibility_v2/results/`) y se analizan con la clave. Los ficheros se pasan por nombre, para que no entre ninguno de prueba.
+
+El piloto, y cualquier comprobación mientras se anota, solo con el acuerdo:
 
 ```bash
 python -m scripts.evaluation.analyze_plausibility \
   --annotations outputs/plausibility_v2/results/plausibility_v2_pilot_A1.csv \
                 outputs/plausibility_v2/results/plausibility_v2_pilot_A2.csv \
+                outputs/plausibility_v2/results/plausibility_v2_pilot_A3.csv \
+                outputs/plausibility_v2/results/plausibility_v2_pilot_A4.csv \
   --key outputs/plausibility_v2/key_pilot.json \
-  --per-image outputs/final_metrics/stats_3000/audioset_per_image.csv \
-  --scene-per-image outputs/final_metrics/stats_3000/scene_per_image.csv \
+  --agreement-only \
   --output-dir outputs/plausibility_v2/analysis_pilot
 ```
 
-Para el estudio se usan los ficheros `plausibility_v2_main_*` y `key_main.json`. El análisis se ejecuta dos veces: tal cual (`--ties negative`, la regla conservadora) y con `--ties positive` en otra carpeta de salida.
+Con `--agreement-only` salen la tabla de anotadores, el acuerdo y `disagreements.csv`, que para los sonidos lleva también el motivo que dio cada uno. No se calcula nada que dependa de qué sistema propuso cada ítem.
+
+El estudio se analiza cuando todos han terminado. Los ficheros de las partes se pasan junto a los demás; la clave es siempre `key_main.json`.
+
+```bash
+python -m scripts.evaluation.analyze_plausibility \
+  --annotations outputs/plausibility_v2/results/plausibility_v2_main_A1.csv \
+                outputs/plausibility_v2/results/plausibility_v2_main_A2.csv \
+                outputs/plausibility_v2/results/plausibility_v2_main_part1_A3.csv \
+                outputs/plausibility_v2/results/plausibility_v2_main_part2_A4.csv \
+  --key outputs/plausibility_v2/key_main.json \
+  --per-image outputs/final_metrics/stats_3000/audioset_per_image.csv \
+  --scene-per-image outputs/final_metrics/stats_3000/scene_per_image.csv \
+  --output-dir outputs/plausibility_v2/analysis_main
+```
+
+Se ejecuta varias veces, cada una en su carpeta de salida. La lista se fija antes de anotar:
+
+1. Tal cual: los cuatro ficheros, mayoría de las valoraciones de cada ítem y `--ties negative`. Es el resultado principal.
+2. Sin A1: los ficheros de A2, A3 y A4.
+3. Solo A1 y A2, con `--ties negative` y con `--ties positive`. Son las dos cotas de cómo resolver sus desacuerdos.
+4. Solo si A3 o A4 no completaron su parte: el principal con `--ties positive`, y con `--min-annotators 3`, que deja únicamente las imágenes con tres valoraciones.
 
 Cómo decide el análisis:
 
 - Solo cuentan las imágenes que el anotador dejó completas.
-- Una imagen entra en el consenso cuando la completaron al menos `--min-annotators` anotadores (2 por defecto; con `1` se pueden mirar los resultados de un solo anotador).
-- El consenso de cada ítem es la mayoría estricta de quienes lo valoraron. Un empate se resuelve con `--ties`: `negative` (por defecto) lo cuenta como no plausible, no presente o no correcto; `positive`, como lo contrario. Con dos anotadores, un empate es un desacuerdo. El resumen dice cuántos hubo.
+- Una imagen entra en el consenso cuando la completaron al menos `--min-annotators` anotadores (2 por defecto; con `1` se pueden mirar los resultados de un solo anotador). El resumen dice cuántas imágenes tienen dos valoraciones y cuántas tres.
+- El consenso de cada ítem es la mayoría estricta de las valoraciones que tiene. Con tres no hay empates. Con dos, un empate es un desacuerdo y se resuelve con `--ties`: `negative` (por defecto) lo cuenta como no plausible, no presente o no correcto; `positive`, como lo contrario. El resumen dice cuántos hubo.
 - «Plausible» se lee de dos maneras y se calculan las dos: amplia («Sí» o «Posible») y estricta (solo «Sí»). La amplia es la principal, porque la tarea es proponer sonidos plausibles, no sonidos seguros.
 - Una etiqueta de escena es correcta en la lectura estricta con «Sí» y en la amplia también con «En parte».
 - Si un sistema no tiene predicción para una imagen (ejecución fallida), esa imagen no cuenta para él. Las comparaciones entre dos sistemas usan las imágenes en que ambos tienen predicción.
@@ -166,7 +245,7 @@ Escribe en `--output-dir`:
 | --- | --- |
 | `summary.md` | Todas las tablas. |
 | `annotators.csv` | Imágenes completadas, tiempo y distribución de respuestas de cada anotador. |
-| `agreement.csv` | Alfa de Krippendorff con su intervalo: sonidos (escala de cuatro niveles y sus dos lecturas binarias), objetos y etiquetas de escena. Con tres o más anotadores, también por pares. |
+| `agreement.csv` | Alfa de Krippendorff con su intervalo: sonidos (escala de cuatro niveles y sus dos lecturas binarias), objetos y etiquetas de escena. Con tres o más anotadores, también por pares, para los pares que comparten imágenes. |
 | `items_consensus.csv` | Una fila por ítem, con la respuesta de cada anotador y el consenso. |
 | `systems.csv` | Métricas por sistema con intervalos. Incluye `pseudo_reference` (la pseudo-referencia puntuada como un sistema más) y `random_baseline` (los sonidos al azar). |
 | `comparisons.csv` | Diferencias pareadas entre sistemas. Por defecto, las mismas comparaciones que la evaluación automática; `--compare A:B` las sustituye. |
@@ -181,7 +260,7 @@ Escribe en `--output-dir`:
 
 ### Criterio para pasar del piloto al estudio
 
-Se fija antes de ver los resultados, sobre el alfa de la lectura amplia de los sonidos, que es la principal:
+Se fija antes de ver los resultados, sobre el alfa de la lectura amplia de los sonidos, que es la principal, calculado con todos los anotadores que hicieron el piloto:
 
 | Alfa | Qué se hace |
 | --- | --- |
@@ -190,6 +269,8 @@ Se fija antes de ver los resultados, sobre el alfa de la lectura amplia de los s
 | Menos de 0,50 | La pregunta o la escala no funcionan. Se rediseñan antes de seguir. |
 
 Krippendorff propone 0,80 como umbral de fiabilidad y 0,667 como mínimo para sacar conclusiones tentativas. Con 30 imágenes el intervalo del alfa es ancho, así que el valor se lee junto a su intervalo. El alfa de objetos y el de etiquetas de escena se miran igual, pero no deciden: si salen bajos, se aclara su parte de la guía.
+
+Con más de dos anotadores la tabla de acuerdo trae también el alfa de cada par. Si el alfa conjunto no llega a 0,67 pero sí llega al quitar a un anotador (se comprueba pasando solo los ficheros de los demás), el piloto lo repite solo ese anotador, después de revisar con él sus desacuerdos. Los demás pasan al estudio.
 
 ### Qué se reporta
 
@@ -215,7 +296,15 @@ Lista completa:
 - Desglose por grupo de escena, diciendo cuántas imágenes tiene cada grupo.
 - Motivos de implausibilidad por sistema y por nodo (fuente ausente, inactiva, lugar).
 - Línea base: tasa de plausibilidad de los sonidos aleatorios.
-- Todo lo anterior con las dos reglas de empate.
+- Cuántas imágenes tienen tres valoraciones y cuántas dos.
+- Todo lo anterior sin A1, y solo con A1 y A2 bajo las dos reglas de empate.
+
+**Sistemas que no están en el pool.** El pool se cerró con los ocho sistemas de `DEFAULT_SYSTEMS` y no se reabre una vez repartido. Si el artículo reporta algún sistema que no contribuyó al pool (por ejemplo, un MLLM que elige los nodos viendo la imagen, o un baseline zero-shot de similitud imagen–texto), los nodos que solo propuso él no tienen juicio. Regla, fijada antes de anotar:
+
+- Se da la proporción de sus nodos que están juzgados.
+- Su precisión se reporta sobre los nodos juzgados, junto a sus dos cotas: la inferior cuenta los no juzgados como no plausibles y la superior como plausibles.
+- No entra en las comparaciones pareadas principales ni en el F1 contra el consenso humano.
+- Si el sistema puntúa todos los nodos, se reporta además el AUC de su puntuación sobre los sonidos del pool, que están todos juzgados: por imagen, entre los sonidos plausibles y los no plausibles (lectura amplia), promediado sobre las imágenes que tienen de los dos, con intervalo por bootstrap sobre imágenes. Mide si el sistema ordena bien candidatos ajenos, no lo que propondría por sí mismo.
 
 Los intervalos de confianza se calculan remuestreando imágenes, no juicios, porque los ítems de una misma imagen no son independientes.
 
@@ -226,8 +315,9 @@ Gracias por participar. Vas a ver fotografías y, para cada una, unas etiquetas 
 ### Antes de empezar
 
 - Usa un ordenador, no el móvil, con el navegador Chrome, Edge o Firefox.
-- Descomprime el paquete y abre el fichero `annotate_pilot.html` (o `annotate_main.html`) con doble clic. La carpeta `images` tiene que estar junto al fichero.
+- Descomprime el paquete y abre con doble clic el fichero `annotate_pilot.html` o, para el estudio, el otro fichero `annotate_…html` de tu paquete. La carpeta `images` tiene que estar junto al fichero.
 - Escribe el código que te han dado y úsalo siempre.
+- Haz las imágenes en el orden en que aparecen, sin saltarte ninguna. Si no puedes llegar al final, avisa a quien coordina y envía lo que tengas: cuentan las imágenes que dejaste completas.
 - Puedes dejarlo y seguir otro día en el mismo navegador: el progreso se guarda solo. Al terminar cada sesión pulsa «Copia de seguridad» y conserva el fichero, por si acaso.
 - Reserva sesiones de no más de una hora. Si te cansas, para.
 

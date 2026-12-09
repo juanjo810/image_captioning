@@ -30,6 +30,11 @@ reports:
 Two readings of "plausible" are always reported: *strict* (answer "Sí") and
 *lenient* ("Sí" or "Posible").
 
+The annotators need not have rated the same images. When some annotators do the
+whole study and others share a further rating by doing one part each (see
+``split_plausibility_study.py``), every item is decided by the majority of the
+ratings it has, and the summary says how many images have two, three or more.
+
 Recall is computed over the pool: every sound some system or the
 pseudo-reference proposed for the image, plus the random ones. Plausible sounds
 nobody proposed are not in the pool, so this recall is an upper bound of the
@@ -242,7 +247,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--scene-metric", default="gt_entity_scene_consistency",
                         help="Column of --scene-per-image to compare with the human judgement.")
     parser.add_argument("--min-annotators", type=int, default=2,
-                        help="An image enters the consensus when at least this many annotators completed it.")
+                        help="An image enters the consensus when at least this many annotators completed it. With a "
+                             "third rating shared between part annotators, 3 keeps only the images that have it.")
+    parser.add_argument("--agreement-only", action="store_true",
+                        help="Report only the annotators, their agreement and the items they disagree on. Nothing that "
+                             "depends on which system proposed what is computed. Use it for the pilot and for any look "
+                             "at the data while annotation is under way, above all when an annotator runs the analysis.")
     parser.add_argument("--ties", choices=("negative", "positive"), default="negative",
                         help="What a tie means. negative (default): not plausible / not present / not correct, so with "
                              "two annotators both must agree. positive: the opposite, so one is enough. Run both to "
@@ -339,13 +349,18 @@ def main(argv: list[str] | None = None) -> None:
                 pair_units = {img: [[item[x] for x in (first, second) if x in item] for item in items.values()]
                               for img, items in ratings["sound"].items()}
                 result = alpha_with_ci(pair_units, PLAUS_LEVELS, "ordinal", min(args.n_boot, 1000), args.ci, rng)
-                agreement_rows.append({"measure": f"sounds: 4-level scale, {first} vs {second}", "level": "ordinal", **result})
+                if result["n_units"]:                         # annotators of different parts share no image
+                    agreement_rows.append({"measure": f"sounds: 4-level scale, {first} vs {second}", "level": "ordinal", **result})
 
     # ---- consensus ----------------------------------------------------------
     images = sorted(i for i in key_images if sum(1 for a in annotators if i in done[a]) >= args.min_annotators)
     if not images:
         raise SystemExit(f"No image was completed by at least {args.min_annotators} annotators yet. "
                          "For a single annotator use --min-annotators 1.")
+    # How many annotators completed each image: with a third rating shared between
+    # part annotators, or an annotator who did not finish, it is not the same for all.
+    n_complete = Counter(sum(1 for a in annotators if i in done[a]) for i in images)
+    coverage_text = ", ".join(f"{n} with {k}" for k, n in sorted(n_complete.items()))
     lenient: dict[str, dict[str, bool]] = {}
     strict: dict[str, dict[str, bool]] = {}
     present: dict[str, dict[str, bool]] = {}
@@ -389,7 +404,8 @@ def main(argv: list[str] | None = None) -> None:
             })
             if len({v <= 2 for v in values}) > 1:
                 disagreement_rows.append({"image_id": image_id, "kind": "sound", "item": names.get(item_id, item_id),
-                                          **{a: by_annotator.get(a, "") for a in annotators}})
+                                          **{a: by_annotator.get(a, "") for a in annotators},
+                                          **{f"{a}_reason": reasons[image_id][item_id].get(a, "") for a in annotators}})
         for term, by_annotator in ratings["object"][image_id].items():
             values = list(by_annotator.values())
             present[image_id][term], tie_o = majority([v == "yes" for v in values], tie_value)
@@ -402,6 +418,62 @@ def main(argv: list[str] | None = None) -> None:
             if len({v == "yes" for v in values}) > 1:
                 disagreement_rows.append({"image_id": image_id, "kind": "object", "item": term,
                                           **{a: by_annotator.get(a, "") for a in annotators}})
+
+    pct = int(round(args.ci * 100))
+    disagreement_note = (f"\n{len(disagreement_rows)} items where annotators disagree (lenient reading of a sound, presence "
+                         "of an object, or a place label) are listed in `disagreements.csv`.")
+
+    def intro_lines() -> list[str]:
+        """Header, annotators and agreement: what can be reported without knowing
+        which system proposed each item."""
+        lines = [f"# Human plausibility study: {key['study_id']}\n"]
+        tie_text = ("a tie counts as plausible / present / correct, so with two annotators one is enough" if tie_value
+                    else "a tie counts as not plausible / not present / not correct, so with two annotators both must agree")
+        lines.append(f"Annotators: {len(annotators)} ({', '.join(annotators)}). Images with at least {args.min_annotators} "
+                     f"complete annotations: {len(images)} of {len(key_images)} ({coverage_text}). "
+                     f"Consensus by strict majority of the ratings each item has; {tie_text} "
+                     f"(`--ties {args.ties}`). Ties: {ties['sound_lenient']} sounds on the lenient reading, "
+                     f"{ties['sound_strict']} on the strict one, {ties['object']} objects"
+                     + (f", {ties['scene_strict']} place labels" if has_scenes else "")
+                     + f". CIs: {pct}% bootstrap over images, B = {args.n_boot}.\n")
+        lines.append("## Annotators\n")
+        lines.append("| annotator | images | sound judgements | object checks | place labels | hours | median s/image | Sí | Posible | Improbable | No | objects seen |")
+        lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
+        for r in annotator_rows:
+            lines.append("| " + " | ".join([
+                r["annotator"], str(r["images_done"]), str(r["sound_judgements"]), str(r["object_checks"]), str(r["scene_labels"]),
+                _fmt(r["hours"], 1), _fmt(r["median_seconds_per_image"], 0),
+                *[f"{r[f'share_answer_{lvl}']:.0%}" if r[f"share_answer_{lvl}"] is not None else "—" for lvl in PLAUS_LEVELS],
+                f"{r['share_object_yes']:.0%}" if r["share_object_yes"] is not None else "—",
+            ]) + " |")
+        lines.append("\n## Agreement (Krippendorff's alpha)\n")
+        lines.append(f"| measure | items rated by 2+ | unanimous | alpha | {pct}% CI |")
+        lines.append("|---|---|---|---|---|")
+        for r in agreement_rows:
+            ci_text = f"[{_fmt(r['ci_low'])}, {_fmt(r['ci_high'])}]" if r.get("ci_low") is not None else "—"
+            lines.append("| " + " | ".join([
+                r["measure"], str(r["n_units"]), f"{r['share_unanimous']:.0%}" if r["share_unanimous"] is not None else "—",
+                _fmt(r["alpha"]), ci_text]) + " |")
+        return lines
+
+    if args.agreement_only:
+        # For the pilot and for any look at the data while annotation is under way:
+        # nothing here depends on which system proposed what.
+        out = Path(args.output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        write_csv(annotator_rows, out / "annotators.csv")
+        write_csv(agreement_rows, out / "agreement.csv")
+        if disagreement_rows:
+            write_csv(disagreement_rows, out / "disagreements.csv")
+        lines = intro_lines()
+        lines.append("\nAgreement only (`--agreement-only`): no table that depends on which system proposed each item was computed.")
+        if disagreement_rows:
+            lines.append(disagreement_note)
+        summary = "\n".join(lines) + "\n"
+        (out / "summary.md").write_text(summary, encoding="utf-8")
+        print(summary)
+        print(f"[OK] written to {out}")
+        return
 
     # ---- per system ---------------------------------------------------------
     def predicted(image_id: str, system: str) -> dict[str, list[str]]:
@@ -690,7 +762,6 @@ def main(argv: list[str] | None = None) -> None:
     if scene_metric_rows:
         write_csv(scene_metric_rows, out / "scene_metric_vs_human.csv")
 
-    pct = int(round(args.ci * 100))
     def with_ci(row: dict[str, Any], name: str) -> str:
         if row.get(name) is None:
             return "—"
@@ -698,36 +769,7 @@ def main(argv: list[str] | None = None) -> None:
             return _fmt(row[name])
         return f"{_fmt(row[name])} [{_fmt(row[name + '_ci_low'])}, {_fmt(row[name + '_ci_high'])}]"
 
-    lines = [f"# Human plausibility study: {key['study_id']}\n"]
-    tie_text = ("a tie counts as plausible / present / correct, so with two annotators one is enough" if tie_value
-                else "a tie counts as not plausible / not present / not correct, so with two annotators both must agree")
-    lines.append(f"Annotators: {len(annotators)} ({', '.join(annotators)}). Images with at least {args.min_annotators} "
-                 f"complete annotations: {n_img} of {len(key_images)}. Consensus by strict majority; {tie_text} "
-                 f"(`--ties {args.ties}`). Ties: {ties['sound_lenient']} sounds on the lenient reading, "
-                 f"{ties['sound_strict']} on the strict one, {ties['object']} objects"
-                 + (f", {ties['scene_strict']} place labels" if has_scenes else "")
-                 + f". CIs: {pct}% bootstrap over images, B = {args.n_boot}.\n")
-
-    lines.append("## Annotators\n")
-    lines.append("| annotator | images | sound judgements | object checks | place labels | hours | median s/image | Sí | Posible | Improbable | No | objects seen |")
-    lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
-    for r in annotator_rows:
-        lines.append("| " + " | ".join([
-            r["annotator"], str(r["images_done"]), str(r["sound_judgements"]), str(r["object_checks"]), str(r["scene_labels"]),
-            _fmt(r["hours"], 1), _fmt(r["median_seconds_per_image"], 0),
-            *[f"{r[f'share_answer_{lvl}']:.0%}" if r[f"share_answer_{lvl}"] is not None else "—" for lvl in PLAUS_LEVELS],
-            f"{r['share_object_yes']:.0%}" if r["share_object_yes"] is not None else "—",
-        ]) + " |")
-
-    lines.append("\n## Agreement (Krippendorff's alpha)\n")
-    lines.append(f"| measure | items rated by 2+ | unanimous | alpha | {pct}% CI |")
-    lines.append("|---|---|---|---|---|")
-    for r in agreement_rows:
-        ci_text = f"[{_fmt(r['ci_low'])}, {_fmt(r['ci_high'])}]" if r.get("ci_low") is not None else "—"
-        lines.append("| " + " | ".join([
-            r["measure"], str(r["n_units"]), f"{r['share_unanimous']:.0%}" if r["share_unanimous"] is not None else "—",
-            _fmt(r["alpha"]), ci_text]) + " |")
-
+    lines = intro_lines()
     lines.append("\n## Systems against the human consensus\n")
     lines.append("F1 is the mean over images of the set F1 between the predicted sounds and the sounds of the pool judged "
                  "plausible (lenient reading), with the convention of the automatic metric: both empty counts 1. Precision, "
@@ -868,8 +910,7 @@ def main(argv: list[str] | None = None) -> None:
             lines.append(f"\nSpearman between the two system rankings ({len(relation_rows)} systems): {_fmt(rho)}.")
 
     if disagreement_rows:
-        lines.append(f"\n{len(disagreement_rows)} items where annotators disagree on the lenient reading or on object "
-                     "presence are listed in `disagreements.csv`.")
+        lines.append(disagreement_note)
 
     summary = "\n".join(lines) + "\n"
     (out / "summary.md").write_text(summary, encoding="utf-8")
