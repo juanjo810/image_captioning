@@ -20,14 +20,31 @@ From similarities to a node set
     A node is predicted when its probability reaches a threshold, keeping at
     most ``k`` nodes; an image with no node above the threshold gets an empty
     prediction. The threshold and ``k`` are the only free choices. They are
-    selected on images that are NOT in the evaluation set, by maximising the
-    mean exact-node F1 against the pseudo-reference with the convention of the
-    automatic metric (both sets empty counts 1). Nothing is tuned on the
-    evaluation images.
+    selected on images that are NOT in the evaluation set, against the
+    pseudo-reference; nothing is tuned on the evaluation images. A threshold
+    of 0 is plain top-``k``.
 
-    The pseudo-reference is built with the rule table, so this selection gives
-    the baseline the operating point that agrees most with that annotation. It
-    is a choice in favour of the baseline and has to be reported as such.
+    ``--objective`` says what is maximised on those development images:
+
+    ``nonempty``  mean exact-node F1 over the images whose pseudo-reference is
+        not empty: agreement where there is something to find. It is the
+        regime of the main comparison and the choice most favourable to the
+        baseline there. It leads to a low threshold, so the baseline hardly
+        ever abstains.
+    ``all``  mean exact-node F1 over every image, with the convention of the
+        automatic metric (both sets empty counts 1). An empty prediction is
+        then rewarded wherever the reference is empty, so a weak ranker is
+        pushed towards abstaining: predicting nothing at all already scores
+        the share of empty references. It gives the conservative operating
+        point and is kept to show the trade-off, not as a measure of agreement.
+
+    ``calibration.json`` records the objective, the whole grid, the score of
+    never predicting anything and whether the chosen threshold is the highest
+    of the grid, in which case the grid and not the data set the limit.
+
+    The pseudo-reference is built with the rule table, so either selection
+    tunes the baseline to that annotation. It is a choice in favour of the
+    baseline and has to be reported as such.
 
 Ranking metrics
     A similarity model ranks all nodes, so ``predict`` also reports, on the
@@ -46,7 +63,8 @@ Example::
       --scores outputs/clip_zeroshot_vith14/scores.npz \\
       --reference-per-image outputs/metrics_5000/audioset_summary_final_per_image.csv \\
       --eval-manifest outputs/manifests/3000/predictions_manifest_3000.csv \\
-      --output-dir outputs/clip_zeroshot_vith14
+      --objective nonempty \\
+      --output-dir outputs/clip_zeroshot_vith14_nonempty
 
 ``build_prediction_manifest.py`` reads ``<output-dir>/json`` like a Workflow A
 run: the system is labelled ``unknown/<name of output-dir>``.
@@ -75,9 +93,14 @@ TEMPLATES = (
     "a photo of {}",
     "a photo of a scene where you can hear {}",
 )
-# Grid of the operating point, fixed before any image was scored.
-THRESHOLDS = (0.01, 0.02, 0.03, 0.05, 0.075, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50)
+# Grid of the operating point. Threshold 0 is plain top-k.
+THRESHOLDS = (0.0, 0.01, 0.02, 0.03, 0.05, 0.075, 0.10, 0.15, 0.20, 0.30, 0.40, 0.50)
 MAX_NODES = (1, 2, 3, 5, 8)
+OBJECTIVES = {
+    "all": ("mean_f1", "mean exact-node F1 over all development images (both sets empty = 1)"),
+    "nonempty": ("mean_f1_nonempty_reference",
+                 "mean exact-node F1 over the development images with a non-empty pseudo-reference"),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -336,9 +359,14 @@ def run_predict(args: argparse.Namespace) -> None:
                          "mean_f1_nonempty_reference": float(f1[~empty].mean()) if (~empty).any() else None,
                          "abstention_empty_reference": float((n_pred[empty] == 0).mean()) if empty.any() else None,
                          "nodes_per_image": float(n_pred.mean())})
-    # Highest mean F1; ties go to the higher threshold, then to fewer nodes.
-    best = max(grid, key=lambda g: (round(g["mean_f1"], 12), g["threshold"], -g["max_nodes"]))
+    objective_key, objective_text = OBJECTIVES[args.objective]
+    if args.objective == "nonempty" and not (~empty).any():
+        raise SystemExit("STOP: no development image has a non-empty pseudo-reference.")
+    # Highest value of the objective; ties go to the higher threshold, then to fewer nodes.
+    best = max(grid, key=lambda g: (round(g[objective_key], 12), g["threshold"], -g["max_nodes"]))
     threshold, k = best["threshold"], best["max_nodes"]
+    at_top_of_grid = threshold == max(args.thresholds) and len(args.thresholds) > 1
+    never_predicting = float(empty.mean())                     # mean F1 over all images of an always-empty prediction
 
     out = Path(args.output_dir)
     json_dir = out / "json"
@@ -369,14 +397,16 @@ def run_predict(args: argparse.Namespace) -> None:
             "metadata": {
                 "workflow": "clip_zeroshot", "model_id": score_meta.get("model_id", ""), "call_mode": "zero_shot",
                 "prompt_version": score_meta.get("prompt_version", PROMPT_VERSION),
-                "probability_threshold": threshold, "max_nodes": k,
+                "probability_threshold": threshold, "max_nodes": k, "objective": args.objective,
             },
         }
         (json_dir / f"{image_id}.json").write_text(json.dumps(prediction, ensure_ascii=False), encoding="utf-8")
 
     calibration = {
-        "objective": "mean exact-node F1 against the pseudo-reference on the development images (both sets empty = 1)",
+        "objective": args.objective, "objective_description": objective_text,
         "tie_break": "higher threshold, then fewer nodes",
+        "chosen_threshold_is_highest_of_grid": bool(at_top_of_grid),
+        "mean_f1_of_never_predicting": never_predicting,
         "n_development_images": len(dev_ids), "n_development_empty_reference": int(empty.sum()),
         "n_evaluation_images": len(eval_ids), "evaluation_images_not_scored": not_scored,
         "chosen": best, "grid": grid, "reference_per_image": str(args.reference_per_image),
@@ -390,10 +420,14 @@ def run_predict(args: argparse.Namespace) -> None:
 
     print(f"Development images (outside the evaluation set): {len(dev_ids)}, {int(empty.sum())} with an empty pseudo-reference.")
     print(f"{'threshold':>10}{'max nodes':>10}{'mean F1':>9}{'F1 non-empty':>14}{'abstains, empty':>17}{'nodes/img':>11}")
-    for g in sorted(grid, key=lambda g: -g["mean_f1"])[:8]:
+    for g in sorted(grid, key=lambda g: -g[objective_key])[:8]:
         print(f"{g['threshold']:>10}{g['max_nodes']:>10}{g['mean_f1']:>9.3f}{g['mean_f1_nonempty_reference']:>14.3f}"
               f"{g['abstention_empty_reference']:>17.1%}{g['nodes_per_image']:>11.2f}")
-    print(f"\nChosen on the development images: probability >= {threshold}, at most {k} nodes.")
+    print(f"\nObjective ({args.objective}): {objective_text}.")
+    print(f"Chosen on the development images: probability >= {threshold}, at most {k} nodes.")
+    if at_top_of_grid:
+        print(f"NOTE: the chosen threshold is the highest of the grid, so the grid sets the limit, not the data. "
+              f"Never predicting anything scores a mean F1 of {never_predicting:.3f} over all development images.")
     print(f"Evaluation images written: {len(eval_ids)} ({len(not_scored)} of the evaluation set were not scored); "
           f"{n_nodes_written / max(1, len(eval_ids)):.2f} nodes per image; {n_empty / max(1, len(eval_ids)):.1%} with no node.")
     print(f"Ranking on the {ranking['n_images']} evaluation images with a non-empty pseudo-reference "
@@ -429,6 +463,10 @@ def main(argv: list[str] | None = None) -> None:
                               "(gt_audioset_tags column).")
     predict.add_argument("--eval-manifest", default=None, help="Prediction manifest CSV of the evaluation set (image_id column).")
     predict.add_argument("--eval-ids", default=None, help="Text file with the evaluation image ids, instead of --eval-manifest.")
+    predict.add_argument("--objective", choices=sorted(OBJECTIVES), default="nonempty",
+                         help="What the operating point maximises on the development images. nonempty (default): F1 "
+                              "where the pseudo-reference is not empty. all: F1 over every image, which rewards "
+                              "abstaining where the reference is empty.")
     predict.add_argument("--thresholds", type=float, nargs="+", default=list(THRESHOLDS))
     predict.add_argument("--max-nodes", type=int, nargs="+", default=list(MAX_NODES))
     predict.add_argument("--min-dev-images", type=int, default=500)
