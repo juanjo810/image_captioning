@@ -35,6 +35,16 @@ whole study and others share a further rating by doing one part each (see
 ``split_plausibility_study.py``), every item is decided by the majority of the
 ratings it has, and the summary says how many images have two, three or more.
 
+Systems outside the pool. With a key extended by ``extend_plausibility_pool.py``
+some annotators also judged the sounds proposed only by external systems. Those
+sounds are not part of the pool of the original systems: they are left out of
+the coverage, the F1 and the agreement of the study, which stay exactly as they
+would be without the extension, and they are used only to score the external
+systems, in a table of their own (share of their sounds that is judged,
+precision on the judged ones with its two bounds, coverage of the original
+pool). An added sound counts as judged when at least ``--min-ratings-extra``
+annotators rated it.
+
 Recall is computed over the pool: every sound some system or the
 pseudo-reference proposed for the image, plus the random ones. Plausible sounds
 nobody proposed are not in the pool, so this recall is an upper bound of the
@@ -88,6 +98,20 @@ METRICS = {
     "cited_terms_present": ("terms_present", "terms"),
 }
 COMPARE_METRICS = ("f1_human_lenient", "precision_lenient", "precision_strict", "recall_pool_lenient", "evidence_fidelity")
+# Systems outside the pool (extended key). "n_all" counts every predicted sound,
+# "n_pred" the judged ones; the bounds count the unjudged ones as implausible
+# (lower) or plausible (upper). The pool is the original one.
+EXTERNAL_METRICS = {
+    "judged_share": ("n_pred", "n_all"),
+    "precision_lenient": ("tp_len", "n_pred"),
+    "precision_lenient_lower": ("tp_len", "n_all"),
+    "precision_lenient_upper": ("tp_len_upper", "n_all"),
+    "precision_strict": ("tp_str", "n_pred"),
+    "recall_original_pool_lenient": ("tp_pool_len", "pool_len"),
+    "evidence_fidelity": ("faithful", "with_evidence"),
+    "plausible_sounds_per_image": ("tp_len", "has"),
+    "plausible_sounds_outside_pool_per_image": ("tp_new_len", "has"),
+}
 # The comparisons of the automatic evaluation; those naming a system that is
 # not in the key are skipped.
 DEFAULT_COMPARISONS = [
@@ -249,6 +273,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--min-annotators", type=int, default=2,
                         help="An image enters the consensus when at least this many annotators completed it. With a "
                              "third rating shared between part annotators, 3 keeps only the images that have it.")
+    parser.add_argument("--min-ratings-extra", type=int, default=2,
+                        help="Extended key only. A sound or visual term added for the external systems counts as judged "
+                             "when at least this many annotators rated it; otherwise it stays unjudged.")
     parser.add_argument("--agreement-only", action="store_true",
                         help="Report only the annotators, their agreement and the items they disagree on. Nothing that "
                              "depends on which system proposed what is computed. Use it for the pilot and for any look "
@@ -270,7 +297,13 @@ def main(argv: list[str] | None = None) -> None:
     key = json.loads(Path(args.key).read_text(encoding="utf-8"))
     key_images: dict[str, Any] = key["images"]
     systems = list(key["systems"]) + list(EXTRA_SYSTEMS)
+    # Extended key: systems outside the pool and the items added for them.
+    external_systems = list(key.get("extra_systems") or {})
+    added = {"sound": {i: set(info.get("extra_sounds") or []) for i, info in key_images.items()},
+             "object": {i: set(info.get("extra_objects") or []) for i, info in key_images.items()},
+             "scene": {}}
     rng = np.random.default_rng(args.seed)
+    rng_added = np.random.default_rng([args.seed, 1])
 
     # ---- load annotations ---------------------------------------------------
     # ratings[kind][image][item][annotator] = answer ; reasons[image][item][annotator] = reason
@@ -307,24 +340,50 @@ def main(argv: list[str] | None = None) -> None:
                          f"({skipped_other_study} rows belong to another study).")
     annotators = sorted(done)
 
+    # The key must know every item that was judged: answers given on an extended
+    # page and analysed with the original key would count the added sounds as
+    # part of the pool of the study.
+    unknown_items = []
+    for image_id, info in key_images.items():
+        known_sounds = set(info["reference_nodes"]) | set(info["random_sounds"]) | added["sound"][image_id]
+        known_objects = set(info.get("random_objects") or []) | added["object"][image_id]
+        for system in info["systems"].values():
+            known_sounds |= set(system["nodes"])
+            for evidence in system["nodes"].values():
+                known_objects |= set(evidence)
+        unknown_items += [(image_id, "sound", i) for i in ratings["sound"].get(image_id, {}) if i not in known_sounds]
+        unknown_items += [(image_id, "object", i) for i in ratings["object"].get(image_id, {}) if i not in known_objects]
+    if unknown_items:
+        raise SystemExit(f"STOP: the annotations hold {len(unknown_items)} items that {args.key} does not know, e.g. "
+                         f"{unknown_items[:3]}. They come from an extended page: use the extended key "
+                         "(key_main_plus.json) for every annotation of this study.")
+
     # ---- per annotator ------------------------------------------------------
+    # Counts and answer shares are over the items of the study, so annotators who
+    # used an extended page stay comparable with those who did not.
     annotator_rows = []
     for a in annotators:
-        sound_answers = [r[a] for img in ratings["sound"].values() for r in img.values() if a in r]
-        object_answers = [r[a] for img in ratings["object"].values() for r in img.values() if a in r]
-        scene_answers = [r[a] for img in ratings["scene"].values() for r in img.values() if a in r]
+        def answers(kind: str, extra: bool = False) -> list[Any]:
+            return [r[a] for img, items in ratings[kind].items() for item_id, r in items.items()
+                    if a in r and (item_id in added[kind].get(img, ())) == extra]
+
+        sound_answers, object_answers, scene_answers = answers("sound"), answers("object"), answers("scene")
         secs = list(seconds[a].values())
         annotator_rows.append({
             "annotator": a, "images_done": len(done[a]), "sound_judgements": len(sound_answers),
-            "object_checks": len(object_answers), "scene_labels": len(scene_answers), "hours": sum(secs) / 3600,
+            "object_checks": len(object_answers), "scene_labels": len(scene_answers),
+            "added_sound_judgements": len(answers("sound", True)), "added_object_checks": len(answers("object", True)),
+            "hours": sum(secs) / 3600,
             "median_seconds_per_image": statistics.median(secs) if secs else None,
             **{f"share_answer_{lvl}": sound_answers.count(lvl) / len(sound_answers) if sound_answers else None for lvl in PLAUS_LEVELS},
             "share_object_yes": object_answers.count("yes") / len(object_answers) if object_answers else None,
         })
 
     # ---- agreement ----------------------------------------------------------
-    def units(kind: str, transform) -> dict[str, list[list[Any]]]:
-        return {img: [[transform(v) for v in item.values()] for item in items.values()]
+    def units(kind: str, transform, extra: bool = False) -> dict[str, list[list[Any]]]:
+        """Ratings per item, by image: the items of the study, or (extra) those added for the external systems."""
+        return {img: [[transform(v) for v in item.values()] for item_id, item in items.items()
+                      if (item_id in added[kind].get(img, ())) == extra]
                 for img, items in ratings[kind].items()}
 
     agreement_rows = []
@@ -343,10 +402,20 @@ def main(argv: list[str] | None = None) -> None:
             continue
         result = alpha_with_ci(units(kind, transform), cats, level, min(args.n_boot, 2000), args.ci, rng)
         agreement_rows.append({"measure": label, "level": level, **result})
+    if external_systems:                                      # the added items, apart: they are not part of the study's pool
+        for label, kind, transform, cats, level in (
+            ("added sounds: 4-level scale (ordinal)", "sound", lambda v: v, PLAUS_LEVELS, "ordinal"),
+            ("added sounds: lenient (Sí/Posible vs rest)", "sound", lambda v: v <= 2, [True, False], "nominal"),
+            ("added visual terms: yes vs rest", "object", lambda v: v == "yes", [True, False], "nominal"),
+        ):
+            # A generator of their own, so the figures of the study do not depend on whether the key is extended.
+            result = alpha_with_ci(units(kind, transform, extra=True), cats, level, min(args.n_boot, 2000), args.ci, rng_added)
+            agreement_rows.append({"measure": label, "level": level, **result})
     if len(annotators) > 2:                                   # one row per pair, to spot an annotator who reads the scale differently
         for i, first in enumerate(annotators):
             for second in annotators[i + 1:]:
-                pair_units = {img: [[item[x] for x in (first, second) if x in item] for item in items.values()]
+                pair_units = {img: [[item[x] for x in (first, second) if x in item] for item_id, item in items.items()
+                                    if item_id not in added["sound"].get(img, ())]
                               for img, items in ratings["sound"].items()}
                 result = alpha_with_ci(pair_units, PLAUS_LEVELS, "ordinal", min(args.n_boot, 1000), args.ci, rng)
                 if result["n_units"]:                         # annotators of different parts share no image
@@ -367,7 +436,11 @@ def main(argv: list[str] | None = None) -> None:
     place_strict: dict[str, dict[str, bool]] = {}
     place_lenient: dict[str, dict[str, bool]] = {}
     consensus_rows, disagreement_rows = [], []
+    # Whether each disagreement row is an added item. With annotators on the original
+    # page those rows have an empty column, which would show which items were added.
+    disagreement_is_added: list[bool] = []
     ties = Counter()
+    ratings_of_added = {"sound": Counter(), "object": Counter()}      # number of ratings -> added items
     tie_value = args.ties == "positive"
     for image_id in images:
         lenient[image_id], strict[image_id], present[image_id] = {}, {}, {}
@@ -381,17 +454,25 @@ def main(argv: list[str] | None = None) -> None:
             consensus_rows.append({
                 "image_id": image_id, "kind": "scene", "item_id": label, "item_name": label, "n_ratings": len(values),
                 "correct_strict": int(place_strict[image_id][label]), "correct_lenient": int(place_lenient[image_id][label]),
-                "tie_strict": int(tie_s), **{f"rating_{a}": by_annotator.get(a, "") for a in annotators},
+                "tie_strict": int(tie_s), "in_original_pool": 1,
+                **{f"rating_{a}": by_annotator.get(a, "") for a in annotators},
             })
             if len(set(values)) > 1:
+                disagreement_is_added.append(False)
                 disagreement_rows.append({"image_id": image_id, "kind": "scene", "item": label,
                                           **{a: by_annotator.get(a, "") for a in annotators}})
         for item_id, by_annotator in ratings["sound"][image_id].items():
             values = list(by_annotator.values())
+            is_added = item_id in added["sound"].get(image_id, ())
+            if is_added:
+                ratings_of_added["sound"][len(values)] += 1
+                if len(values) < args.min_ratings_extra:
+                    continue                                  # too few ratings: it stays unjudged
+            prefix = "added_" if is_added else ""
             lenient[image_id][item_id], tie_l = majority([v <= 2 for v in values], tie_value)
             strict[image_id][item_id], tie_s = majority([v == 1 for v in values], tie_value)
-            ties["sound_lenient"] += tie_l
-            ties["sound_strict"] += tie_s
+            ties[prefix + "sound_lenient"] += tie_l
+            ties[prefix + "sound_strict"] += tie_s
             given = [reasons[image_id][item_id][a] for a in by_annotator if a in reasons[image_id][item_id]]
             top = Counter(given).most_common(2)
             reason = "" if not top else ("mixed" if len(top) > 1 and top[0][1] == top[1][1] else top[0][0])
@@ -399,29 +480,43 @@ def main(argv: list[str] | None = None) -> None:
                 "image_id": image_id, "kind": "sound", "item_id": item_id, "item_name": names.get(item_id, item_id),
                 "n_ratings": len(values), "mean_rating": float(np.mean(values)),
                 "plausible_lenient": int(lenient[image_id][item_id]), "plausible_strict": int(strict[image_id][item_id]),
-                "tie_lenient": int(tie_l), "main_reason": reason,
+                "tie_lenient": int(tie_l), "main_reason": reason, "in_original_pool": int(not is_added),
                 **{f"rating_{a}": by_annotator.get(a, "") for a in annotators},
             })
             if len({v <= 2 for v in values}) > 1:
+                disagreement_is_added.append(is_added)
                 disagreement_rows.append({"image_id": image_id, "kind": "sound", "item": names.get(item_id, item_id),
                                           **{a: by_annotator.get(a, "") for a in annotators},
                                           **{f"{a}_reason": reasons[image_id][item_id].get(a, "") for a in annotators}})
         for term, by_annotator in ratings["object"][image_id].items():
             values = list(by_annotator.values())
+            is_added = term in added["object"].get(image_id, ())
+            if is_added:
+                ratings_of_added["object"][len(values)] += 1
+                if len(values) < args.min_ratings_extra:
+                    continue
             present[image_id][term], tie_o = majority([v == "yes" for v in values], tie_value)
-            ties["object"] += tie_o
+            ties["added_object" if is_added else "object"] += tie_o
             consensus_rows.append({
                 "image_id": image_id, "kind": "object", "item_id": term, "item_name": term, "n_ratings": len(values),
-                "present": int(present[image_id][term]), "tie_present": int(tie_o),
+                "present": int(present[image_id][term]), "tie_present": int(tie_o), "in_original_pool": int(not is_added),
                 **{f"rating_{a}": by_annotator.get(a, "") for a in annotators},
             })
             if len({v == "yes" for v in values}) > 1:
+                disagreement_is_added.append(is_added)
                 disagreement_rows.append({"image_id": image_id, "kind": "object", "item": term,
                                           **{a: by_annotator.get(a, "") for a in annotators}})
+
+    if args.agreement_only:
+        # While annotation is under way the coordinator is an annotator too: the list
+        # holds only the items of the study, so it does not tell the added ones apart.
+        disagreement_rows = [row for row, is_added in zip(disagreement_rows, disagreement_is_added) if not is_added]
 
     pct = int(round(args.ci * 100))
     disagreement_note = (f"\n{len(disagreement_rows)} items where annotators disagree (lenient reading of a sound, presence "
                          "of an object, or a place label) are listed in `disagreements.csv`.")
+    if args.agreement_only and external_systems:
+        disagreement_note += " Items added for systems outside the pool are not listed."
 
     def intro_lines() -> list[str]:
         """Header, annotators and agreement: what can be reported without knowing
@@ -436,6 +531,13 @@ def main(argv: list[str] | None = None) -> None:
                      f"{ties['sound_strict']} on the strict one, {ties['object']} objects"
                      + (f", {ties['scene_strict']} place labels" if has_scenes else "")
                      + f". CIs: {pct}% bootstrap over images, B = {args.n_boot}.\n")
+        if external_systems:
+            by_count = ", ".join(f"{n} with {k}" for k, n in sorted(ratings_of_added["sound"].items())) or "none rated yet"
+            lines.append(f"Extended key: sounds and visual terms were added for {len(external_systems)} systems outside the "
+                         f"pool. They are left out of every figure of the study and scored apart. Added sounds on these "
+                         f"images by number of ratings: {by_count}; with fewer than {args.min_ratings_extra} they stay "
+                         f"unjudged. Ties among the judged ones: {ties['added_sound_lenient']} on the lenient reading, "
+                         f"{ties['added_sound_strict']} on the strict one, {ties['added_object']} visual terms.\n")
         lines.append("## Annotators\n")
         lines.append("| annotator | images | sound judgements | object checks | place labels | hours | median s/image | Sí | Posible | Improbable | No | objects seen |")
         lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|")
@@ -492,8 +594,10 @@ def main(argv: list[str] | None = None) -> None:
     reason_counts: dict[str, Counter] = {s: Counter() for s in systems}
     pool_size = np.zeros(n_img)                               # plausible sounds in the pool (lenient)
     for j, image_id in enumerate(images):
-        pool_len = {n for n, ok in lenient[image_id].items() if ok}
-        pool_str = {n for n, ok in strict[image_id].items() if ok}
+        # The pool of the study: the sounds added for external systems do not belong to it.
+        outside = added["sound"].get(image_id, ())
+        pool_len = {n for n, ok in lenient[image_id].items() if ok and n not in outside}
+        pool_str = {n for n, ok in strict[image_id].items() if ok and n not in outside}
         pool_size[j] = len(pool_len)
         for s in systems:
             if s in key["systems"] and not key_images[image_id]["systems"][s]["has_prediction"]:
@@ -561,6 +665,46 @@ def main(argv: list[str] | None = None) -> None:
             row["share_" + cell] = ratio(float(a[cell].sum()), with_evidence)
         row["unjudged_predicted_sounds"] = int(a["unjudged"].sum())
         system_rows.append(row)
+
+    # ---- systems outside the pool (extended key) ------------------------------
+    # Scored on their judged sounds, with the two bounds for the unjudged ones.
+    # No random numbers are drawn here, so the rest does not depend on this block.
+    external_cols = ("has", "n_all", "n_pred", "tp_len", "tp_len_upper", "tp_str", "pool_len", "tp_pool_len", "tp_new_len",
+                     "with_evidence", "faithful")
+    external_arrays = {s: {c: np.zeros(n_img) for c in external_cols} for s in external_systems}
+    for j, image_id in enumerate(images):
+        outside = added["sound"].get(image_id, ())
+        pool_len = {n for n, ok in lenient[image_id].items() if ok and n not in outside}
+        for s in external_systems:
+            entry = (key_images[image_id].get("extra_systems") or {}).get(s) or {}
+            if not entry.get("has_prediction"):
+                continue
+            nodes = entry.get("nodes") or {}
+            judged = [n for n in nodes if n in lenient[image_id]]
+            plausible = {n for n in judged if lenient[image_id][n]}
+            a = external_arrays[s]
+            a["has"][j] = 1
+            a["n_all"][j], a["n_pred"][j] = len(nodes), len(judged)
+            a["tp_len"][j] = len(plausible)
+            a["tp_len_upper"][j] = len(plausible) + len(nodes) - len(judged)
+            a["tp_str"][j] = sum(1 for n in judged if strict[image_id][n])
+            a["pool_len"][j] = len(pool_len)
+            a["tp_pool_len"][j] = len(plausible & pool_len)
+            a["tp_new_len"][j] = len(plausible - pool_len)
+            for n in judged:
+                known = [t for t in nodes[n] if t in present[image_id]]
+                if known:
+                    a["with_evidence"][j] += 1
+                    a["faithful"][j] += all(present[image_id][t] for t in known)
+    external_rows = []
+    for s in external_systems:
+        a = external_arrays[s]
+        row = {"system": s, "target": key["extra_systems"][s], "n_images": int(a["has"].sum()),
+               "n_predicted_sounds": int(a["n_all"].sum()), "n_judged_sounds": int(a["n_pred"].sum())}
+        for name in EXTERNAL_METRICS:
+            row[name] = value(a, name, EXTERNAL_METRICS)
+            row[name + "_ci_low"], row[name + "_ci_high"] = ci_of(samples(a, name, EXTERNAL_METRICS))
+        external_rows.append(row)
 
     # ---- paired comparisons -------------------------------------------------
     requested = [tuple(c.split(":", 1)) for c in args.compare] if args.compare else DEFAULT_COMPARISONS
@@ -745,6 +889,8 @@ def main(argv: list[str] | None = None) -> None:
     write_csv(agreement_rows, out / "agreement.csv")
     write_csv(consensus_rows, out / "items_consensus.csv")
     write_csv(system_rows, out / "systems.csv")
+    if external_rows:
+        write_csv(external_rows, out / "external_systems.csv")
     write_csv(reason_rows, out / "reasons.csv")
     write_csv(node_rows, out / "nodes.csv")
     if comparison_rows:
@@ -789,6 +935,27 @@ def main(argv: list[str] | None = None) -> None:
     unjudged = sum(r["unjudged_predicted_sounds"] for r in system_rows)
     if unjudged:
         lines.append(f"\n_{unjudged} predicted sounds had no judgement and were left out._")
+
+    if external_rows:
+        lines.append("\n## Systems outside the pool\n")
+        lines.append("These systems did not contribute to the pool. Their sounds that the pool did not have were added to "
+                     "the pages of some annotators and are judged with fewer ratings than the rest. Precision is over "
+                     "their judged sounds; the range counts the unjudged ones as implausible (lower) and as plausible "
+                     "(upper). Coverage is over the plausible sounds of the original pool, as for the systems above. "
+                     "They are not part of the paired comparisons.\n")
+        lines.append("| system | images | sounds predicted | judged | precision (lenient) | range if unjudged counted | "
+                     "precision (strict) | coverage of the original pool | plausible sounds per image | "
+                     "of them outside the pool | evidence fidelity |")
+        lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
+        for r in external_rows:
+            share = f"{r['judged_share']:.0%}" if r["judged_share"] is not None else "—"
+            bounds = (f"{_fmt(r['precision_lenient_lower'])} – {_fmt(r['precision_lenient_upper'])}"
+                      if r["precision_lenient_lower"] is not None else "—")
+            lines.append("| " + " | ".join([
+                f"{r['system']} ({r['target']})", str(r["n_images"]), str(r["n_predicted_sounds"]), share,
+                with_ci(r, "precision_lenient"), bounds, with_ci(r, "precision_strict"),
+                with_ci(r, "recall_original_pool_lenient"), _fmt(r["plausible_sounds_per_image"], 2),
+                _fmt(r["plausible_sounds_outside_pool_per_image"], 2), with_ci(r, "evidence_fidelity")]) + " |")
 
     if comparison_rows:
         lines.append("\n## Paired comparisons (A − B)\n")

@@ -98,7 +98,7 @@ Escribe, junto a la página original, una página por parte (`annotate_main_part
 
 Cómo se usa en el estudio del artículo, fijado antes de anotar:
 
-- **Dos anotadores hacen las 300 imágenes**, con `annotate_main.html`.
+- **Dos anotadores hacen las 300 imágenes**, con `annotate_main.html` o con su versión ampliada (apartado siguiente).
 - **Otros dos hacen una mitad cada uno:** uno la parte 1 y otro la parte 2. Entre los dos dan la tercera valoración de cada imagen.
 - **Con tres valoraciones decide la mayoría.** Equivale a que el tercero decida donde los dos primeros no coinciden; donde coinciden, su respuesta no cambia el resultado.
 - **Quien hace una parte sigue el orden de la página, sin saltar imágenes.** La página baraja las imágenes con el código del anotador, así que, si no llega al final, las que completó son un subconjunto al azar de su parte. Las imágenes sin tercera valoración se quedan con dos y sus desacuerdos se resuelven con la regla de empate.
@@ -108,16 +108,53 @@ Lo que no se hace es dar a cada anotador una parte distinta sin que nadie las ha
 
 Una división también permite anotar por etapas: todos hacen la parte 1, que es por sí sola una muestra estratificada de la evaluación, y la parte 2 solo si da tiempo. No es el diseño del artículo. Con 150 imágenes en lugar de 300 los intervalos son 1,4 veces más anchos y los grupos de escena pequeños quedan con una a cuatro imágenes.
 
+### Ampliar las páginas para sistemas que no están en el pool
+
+El pool se forma con los ocho sistemas del estudio. Un sistema que se evalúa después (un baseline externo) propone sonidos que no están en el pool y que nadie juzgaría. Mientras algún anotador no haya empezado, su página se puede ampliar con esos sonidos:
+
+```bash
+python -m scripts.evaluation.extend_plausibility_pool \
+  --page outputs/plausibility_v2/annotate_main.html \
+  --key outputs/plausibility_v2/key_main.json \
+  --manifest outputs/manifests/3000/predictions_manifest_direct.csv \
+  --manifest outputs/manifests/3000/predictions_manifest_clip.csv \
+  --system gemma_direct=unknown/workflow_a_gemma4 \
+  --system qwen_direct=unknown/workflow_a_qwen \
+  --system clip=unknown/clip_zeroshot_vith14_nonempty \
+  --system clip_conservative=unknown/clip_zeroshot_vith14 \
+  --part-ids resources/plausibility_v2/plausibility_v2_main_part1_ids.txt \
+  --part-ids resources/plausibility_v2/plausibility_v2_main_part2_ids.txt
+```
+
+Escribe `annotate_main_plus.html` (el estudio entero), una página por cada fichero de `--part-ids` (`annotate_main_plus_part1.html`, …) y `key_main_plus.json`, que es privada como la clave original. No hace falta haber generado antes las páginas de las partes: las ampliadas salen directamente de las listas de imágenes.
+
+Lo que añade a cada imagen son los sonidos que proponen los sistemas externos y el pool no tiene, y los términos visuales que esos sistemas citan como evidencia. Lo que garantiza:
+
+- **La página ampliada contiene la original, ítem a ítem.** Mismas imágenes, mismos sonidos (también los aleatorios), mismos términos y mismas etiquetas de lugar. No se sortea ni se quita nada. Las respuestas de quien usa la página original y las de quien usa la ampliada se refieren a los mismos ítems y se analizan juntas.
+- **Los sonidos añadidos van mezclados con los demás.** Nadie ve cuáles son.
+- **El identificador del estudio no cambia.** Las páginas ampliadas llevan una etiqueta que solo afecta al nombre de los ficheros que exportan (`plausibility_v2_main_plus_<código>.csv`) y mantiene su progreso separado.
+
+Cómo se usa en el estudio del artículo, fijado antes de anotar:
+
+- Los sistemas externos son el MLLM directo (los dos modelos) y el baseline zero-shot de similitud imagen–texto (sus dos puntos de operación).
+- A2 recibió su paquete antes de la ampliación y anota con la página original. A1, A3 y A4 anotan con las ampliadas.
+- **Los sonidos añadidos no forman parte del pool del estudio.** No entran en la cobertura, en el F1 ni en el acuerdo de los ocho sistemas, que quedan exactamente como sin ampliación. Solo sirven para puntuar a los sistemas externos, en una tabla aparte.
+- **Un sonido añadido cuenta como juzgado con dos valoraciones o más** (`--min-ratings-extra`, 2 por defecto): la de A1 y la de A3 o A4. Con dos valoraciones vale la regla conservadora, las dos tienen que coincidir, y se reporta también la lectura contraria. Donde A3 o A4 no lleguen, el sonido queda sin juzgar y entra en las cotas.
+- **Todas las anotaciones del estudio se analizan con `key_main_plus.json`**, también las de A2. El análisis se detiene si encuentra respuestas de una página ampliada y se le ha dado la clave original.
+- Los sistemas externos no entran en las comparaciones pareadas del estudio.
+
+Lo que hay que declarar: los sonidos añadidos tienen dos valoraciones y no tres, una de ellas del autor que coordina; A1 sabe que su página incluye sonidos de los sistemas externos y cuántos son en total, pero no cuáles; y A2 juzga cada imagen con una lista algo más corta que los demás.
+
 ### Anotadores
 
 En el estudio del artículo hay cuatro anotadores:
 
 | Código | Qué anota | Qué sabe del diseño |
 | --- | --- | --- |
-| **A1** | El piloto y las 300 imágenes | Es el autor que coordina el estudio: prepara el paquete y ejecuta el análisis. Sabe que hay ítems aleatorios y cómo se forma el pool. |
-| **A2** | El piloto y las 300 imágenes | Nada. Solo recibe su paquete y la guía de la Parte 2; no se le cuenta el diseño ni se le enseña la Parte 1 de este documento. |
-| **A3** | El piloto y la parte 1 (150 imágenes) | Como A2. |
-| **A4** | El piloto y la parte 2 (150 imágenes) | Como A2. |
+| **A1** | El piloto y las 300 imágenes, con la página ampliada | Es el autor que coordina el estudio: prepara el paquete y ejecuta el análisis. Sabe que hay ítems aleatorios y cómo se forma el pool. |
+| **A2** | El piloto y las 300 imágenes, con la página original | Nada. Solo recibe su paquete y la guía de la Parte 2; no se le cuenta el diseño ni se le enseña la Parte 1 de este documento. |
+| **A3** | El piloto y la parte 1 (150 imágenes), con la página ampliada | Como A2. |
+| **A4** | El piloto y la parte 2 (150 imágenes), con la página ampliada | Como A2. |
 
 A1 y A2 son autores del artículo. De A3 y A4 se deja escrito aquí, antes de empezar, si lo son y qué relación tienen con el proyecto: **pendiente de completar**.
 
@@ -133,7 +170,7 @@ Que anoten autores es la principal limitación del estudio y hay que declararla.
 - **Regla conservadora donde falte la tercera valoración.** Si A3 o A4 no completan su parte, sus imágenes pendientes quedan con dos valoraciones. En ellas un sonido cuenta como plausible solo si lo dicen los dos, y lo mismo para objetos y etiquetas de escena. Se reporta también la lectura contraria, en la que basta uno.
 - **Resultados sin A1.** Todas las tablas se repiten sin las respuestas de A1: el consenso es entonces el de A2 con A3 o A4, dos anotadores que no conocen el diseño. Si las conclusiones se mantienen, no dependen de lo que sabe A1.
 - **Resultados solo con A1 y A2.** Son los dos que valoran todas las imágenes. Se reportan con las dos reglas de empate: ítem a ítem, cualquier forma de resolver sus desacuerdos, también la tercera valoración, da un resultado entre esas dos. Juntas muestran cuánto dependen las conclusiones de los ítems en que no coinciden.
-- **Sin resultados por sistema hasta el final.** Como A1 es quien ejecuta el análisis, mientras dura la anotación solo se usa `--agreement-only`, que no calcula nada que dependa de qué sistema propuso cada ítem. El análisis completo del estudio se ejecuta por primera vez cuando todos han terminado. A1 tampoco abre `key_main.json`.
+- **Sin resultados por sistema hasta el final.** Como A1 es quien ejecuta el análisis, mientras dura la anotación solo se usa `--agreement-only`, que no calcula nada que dependa de qué sistema propuso cada ítem. El análisis completo del estudio se ejecuta por primera vez cuando todos han terminado. A1 tampoco abre `key_main.json` ni `key_main_plus.json`, ni compara su página con la original. Con `--agreement-only` la lista de desacuerdos solo lleva ítems del estudio: los añadidos no aparecen, porque la columna vacía de A2 los delataría.
 - **Datos publicados.** Las respuestas de cada anotador se publican con el artículo.
 
 Lo que ya ha ocurrido y también se declara: al probar las herramientas, A1 vio tablas por sistema calculadas sobre las imágenes del piloto, con sus propias respuestas y un segundo anotador sintético. Las imágenes del piloto no entran en los resultados y son distintas de las del estudio.
@@ -151,15 +188,19 @@ A cada anotador se le entrega una carpeta con la página del piloto, su página 
 ```bash
 cd outputs/plausibility_v2
 python -m zipfile -c paquete_anotadores.zip annotate_pilot.html annotate_main.html images
-python -m zipfile -c paquete_anotadores_parte1.zip annotate_pilot.html annotate_main_part1.html images
-python -m zipfile -c paquete_anotadores_parte2.zip annotate_pilot.html annotate_main_part2.html images
+python -m zipfile -c paquete_anotadores_plus.zip annotate_pilot.html annotate_main_plus.html images
+python -m zipfile -c paquete_anotadores_plus_parte1.zip annotate_pilot.html annotate_main_plus_part1.html images
+python -m zipfile -c paquete_anotadores_plus_parte2.zip annotate_pilot.html annotate_main_plus_part2.html images
 ```
 
 | Anotador | Paquete | Página del estudio |
 | --- | --- | --- |
-| A1 y A2 | `paquete_anotadores.zip` | `annotate_main.html` |
-| A3 | `paquete_anotadores_parte1.zip` | `annotate_main_part1.html` |
-| A4 | `paquete_anotadores_parte2.zip` | `annotate_main_part2.html` |
+| A1 | `paquete_anotadores_plus.zip` | `annotate_main_plus.html` |
+| A2 | `paquete_anotadores.zip` | `annotate_main.html` |
+| A3 | `paquete_anotadores_plus_parte1.zip` | `annotate_main_plus_part1.html` |
+| A4 | `paquete_anotadores_plus_parte2.zip` | `annotate_main_plus_part2.html` |
+
+Cada paquete lleva una sola página del estudio, para que nadie abra la que no es. Las imágenes son las mismas en todos: la ampliación no añade ninguna. El piloto es el mismo para los cuatro y no se amplía.
 
 El paquete de una parte puede llevar la carpeta `images/` entera o solo las imágenes del piloto y de esa parte; la página usa únicamente las suyas. Ningún paquete lleva `key_*.json`.
 
@@ -177,7 +218,16 @@ Cada anotador recibe un código (`A1`, `A2`, `A3`, `A4`) y lo usa siempre, en el
 
 ### Qué devuelve cada anotador
 
-El botón «Descargar resultados» genera `plausibility_v2_main_<código>.csv` (en la página de una parte, `plausibility_v2_main_part1_<código>.csv`), con una fila por respuesta:
+El botón «Descargar resultados» genera un CSV con una fila por respuesta. El nombre depende de la página:
+
+| Anotador | Fichero del estudio |
+| --- | --- |
+| A1 | `plausibility_v2_main_plus_A1.csv` |
+| A2 | `plausibility_v2_main_A2.csv` |
+| A3 | `plausibility_v2_main_plus_part1_A3.csv` |
+| A4 | `plausibility_v2_main_plus_part2_A4.csv` |
+
+Las columnas son las mismas en todos:
 
 | Columna | Contenido |
 | --- | --- |
@@ -209,15 +259,17 @@ python -m scripts.evaluation.analyze_plausibility \
 
 Con `--agreement-only` salen la tabla de anotadores, el acuerdo y `disagreements.csv`, que para los sonidos lleva también el motivo que dio cada uno. No se calcula nada que dependa de qué sistema propuso cada ítem.
 
-El estudio se analiza cuando todos han terminado. Los ficheros de las partes se pasan junto a los demás; la clave es siempre `key_main.json`.
+Mientras se anota el estudio, la misma comprobación se hace con los ficheros que haya y `--key outputs/plausibility_v2/key_main_plus.json`.
+
+El estudio se analiza cuando todos han terminado. Los ficheros de las partes se pasan junto a los demás; la clave es siempre `key_main_plus.json`, también para el fichero de A2. Con la clave original el análisis se detiene, porque encuentra ítems que esa clave no conoce.
 
 ```bash
 python -m scripts.evaluation.analyze_plausibility \
-  --annotations outputs/plausibility_v2/results/plausibility_v2_main_A1.csv \
+  --annotations outputs/plausibility_v2/results/plausibility_v2_main_plus_A1.csv \
                 outputs/plausibility_v2/results/plausibility_v2_main_A2.csv \
-                outputs/plausibility_v2/results/plausibility_v2_main_part1_A3.csv \
-                outputs/plausibility_v2/results/plausibility_v2_main_part2_A4.csv \
-  --key outputs/plausibility_v2/key_main.json \
+                outputs/plausibility_v2/results/plausibility_v2_main_plus_part1_A3.csv \
+                outputs/plausibility_v2/results/plausibility_v2_main_plus_part2_A4.csv \
+  --key outputs/plausibility_v2/key_main_plus.json \
   --per-image outputs/final_metrics/stats_3000/audioset_per_image.csv \
   --scene-per-image outputs/final_metrics/stats_3000/scene_per_image.csv \
   --output-dir outputs/plausibility_v2/analysis_main
@@ -226,9 +278,9 @@ python -m scripts.evaluation.analyze_plausibility \
 Se ejecuta varias veces, cada una en su carpeta de salida. La lista se fija antes de anotar:
 
 1. Tal cual: los cuatro ficheros, mayoría de las valoraciones de cada ítem y `--ties negative`. Es el resultado principal.
-2. Sin A1: los ficheros de A2, A3 y A4.
-3. Solo A1 y A2, con `--ties negative` y con `--ties positive`. Son las dos cotas de cómo resolver sus desacuerdos.
-4. Solo si A3 o A4 no completaron su parte: el principal con `--ties positive`, y con `--min-annotators 3`, que deja únicamente las imágenes con tres valoraciones.
+2. Sin A1: los ficheros de A2, A3 y A4. Los sonidos añadidos se quedan entonces con una sola valoración, así que la tabla de los sistemas externos se saca con `--min-ratings-extra 1`: es el juicio de un anotador que no conoce el diseño.
+3. Solo A1 y A2, con `--ties negative` y con `--ties positive`. Son las dos cotas de cómo resolver sus desacuerdos. Aquí los sistemas externos no se leen: A2 no juzgó los sonidos añadidos.
+4. El principal con `--ties positive`: da la otra lectura de los sonidos añadidos en que A1 y el anotador de la parte no coinciden y, si A3 o A4 no completaron su parte, también la de las imágenes que quedaron con dos valoraciones. En ese caso se ejecuta además con `--min-annotators 3`, que deja únicamente las imágenes con tres valoraciones.
 
 Cómo decide el análisis:
 
@@ -238,6 +290,7 @@ Cómo decide el análisis:
 - «Plausible» se lee de dos maneras y se calculan las dos: amplia («Sí» o «Posible») y estricta (solo «Sí»). La amplia es la principal, porque la tarea es proponer sonidos plausibles, no sonidos seguros.
 - Una etiqueta de escena es correcta en la lectura estricta con «Sí» y en la amplia también con «En parte».
 - Si un sistema no tiene predicción para una imagen (ejecución fallida), esa imagen no cuenta para él. Las comparaciones entre dos sistemas usan las imágenes en que ambos tienen predicción.
+- Con la clave ampliada, los sonidos y términos añadidos se dejan fuera de todo lo anterior: del acuerdo, del pool, de las métricas de los ocho sistemas y de sus comparaciones. Se resumen aparte. Un ítem añadido se da por juzgado con `--min-ratings-extra` valoraciones o más (2 por defecto) y se resuelve con la misma regla de mayoría y de empate.
 
 Escribe en `--output-dir`:
 
@@ -255,7 +308,8 @@ Escribe en `--output-dir`:
 | `scene_metric_vs_human.csv` | Solo con `--scene-per-image`: media de la métrica automática de escena cuando la etiqueta se juzgó correcta y cuando no, y AUC con intervalo. Un AUC de 0,5 significa que la métrica no distingue una etiqueta correcta de una incorrecta. |
 | `reasons.csv` | Motivos de los sonidos predichos que se juzgaron no plausibles. |
 | `nodes.csv` | Por nodo AudioSet: en cuántas imágenes estuvo en el pool y cuántas veces se juzgó plausible. |
-| `disagreements.csv` | Ítems en que los anotadores no coinciden. Es lo que se revisa tras el piloto. |
+| `disagreements.csv` | Ítems en que los anotadores no coinciden. Es lo que se revisa tras el piloto. Con `--agreement-only` no lleva los ítems añadidos. |
+| `external_systems.csv` | Solo con la clave ampliada: una fila por sistema externo, con la proporción de sus nodos juzgados, su precisión con las dos cotas y los sonidos plausibles que propone dentro y fuera del pool. |
 | `automatic_vs_human.csv` | Solo con `--per-image`: F1 contra pseudo-referencia y F1 contra el consenso humano por sistema, y su correlación por imagen. |
 
 ### Criterio para pasar del piloto al estudio
@@ -299,12 +353,17 @@ Lista completa:
 - Cuántas imágenes tienen tres valoraciones y cuántas dos.
 - Todo lo anterior sin A1, y solo con A1 y A2 bajo las dos reglas de empate.
 
-**Sistemas que no están en el pool.** El pool se cerró con los ocho sistemas de `DEFAULT_SYSTEMS` y no se reabre una vez repartido. Si el artículo reporta algún sistema que no contribuyó al pool (por ejemplo, un MLLM que elige los nodos viendo la imagen, o un baseline zero-shot de similitud imagen–texto), los nodos que solo propuso él no tienen juicio. Regla, fijada antes de anotar:
+**Sistemas que no están en el pool.** El pool del estudio es el de los ocho sistemas de `DEFAULT_SYSTEMS`. El artículo reporta además cuatro sistemas que no contribuyeron a él: el MLLM que elige los nodos viendo la imagen, con los dos modelos, y el baseline zero-shot de similitud imagen–texto, en sus dos puntos de operación. Los sonidos que solo proponen ellos se añadieron a las páginas de A1, A3 y A4 (apartado «Ampliar las páginas»), así que tienen dos valoraciones y no tres. Regla, fijada antes de anotar:
 
-- Se da la proporción de sus nodos que están juzgados.
-- Su precisión se reporta sobre los nodos juzgados, junto a sus dos cotas: la inferior cuenta los no juzgados como no plausibles y la superior como plausibles.
-- No entra en las comparaciones pareadas principales ni en el F1 contra el consenso humano.
-- Si el sistema puntúa todos los nodos, se reporta además el AUC de su puntuación sobre los sonidos del pool, que están todos juzgados: por imagen, entre los sonidos plausibles y los no plausibles (lectura amplia), promediado sobre las imágenes que tienen de los dos, con intervalo por bootstrap sobre imágenes. Mide si el sistema ordena bien candidatos ajenos, no lo que propondría por sí mismo.
+- Se da la proporción de sus nodos que están juzgados. Si A3 y A4 completan su parte, son todos.
+- Su precisión se reporta sobre los nodos juzgados, con la lectura amplia y la estricta. Si queda alguno sin juzgar, junto a sus dos cotas: la inferior cuenta los no juzgados como no plausibles y la superior como plausibles.
+- Su cobertura se mide sobre los sonidos plausibles del pool original, el mismo denominador que usan los ocho sistemas. Aparte se cuenta cuántos sonidos plausibles propone por imagen que el pool no tenía.
+- Su precisión se lee junto a la de los ocho sistemas, pero no es la misma medida: en los sonidos añadidos sale de dos valoraciones con la regla conservadora, y en los demás, de la mayoría de tres. La regla conservadora juega en contra de los sistemas externos. Se reporta también con `--ties positive`, y con `--min-ratings-extra 1` sin A1.
+- No entran en las comparaciones pareadas del estudio ni en el F1 contra el consenso humano.
+- Los sonidos añadidos que se juzgan plausibles no se suman al pool: la cobertura de los ocho sistemas no cambia por haber evaluado más sistemas después.
+- Para el baseline zero-shot, que puntúa todos los nodos, se reporta además el AUC de su puntuación sobre los sonidos del pool original, que tienen tres valoraciones: por imagen, entre los sonidos plausibles y los no plausibles (lectura amplia), promediado sobre las imágenes que tienen de los dos, con intervalo por bootstrap sobre imágenes. Mide si ordena bien candidatos ajenos, no lo que propondría por sí mismo.
+
+Un sistema que se evalúe cuando la anotación ya esté en marcha no se puede añadir así. Para él vale la regla sin ampliación: proporción de nodos juzgados, precisión sobre los juzgados con sus dos cotas, y fuera de las comparaciones.
 
 Los intervalos de confianza se calculan remuestreando imágenes, no juicios, porque los ítems de una misma imagen no son independientes.
 
