@@ -308,6 +308,9 @@ Escribe en `--output-dir`:
 | `scene_metric_vs_human.csv` | Solo con `--scene-per-image`: media de la métrica automática de escena cuando la etiqueta se juzgó correcta y cuando no, y AUC con intervalo. Un AUC de 0,5 significa que la métrica no distingue una etiqueta correcta de una incorrecta. |
 | `reasons.csv` | Motivos de los sonidos predichos que se juzgaron no plausibles. |
 | `nodes.csv` | Por nodo AudioSet: en cuántas imágenes estuvo en el pool y cuántas veces se juzgó plausible. |
+| `rule_omissions.csv` | Por modelo y grupo (conservados, omitidos, añadidos): número de sonidos, proporción juzgada plausible con intervalo y motivos de los no plausibles. |
+| `by_rule_type.csv` | Por sistema y tipo de regla (un término, alternativas, conjunción): número de sonidos y proporción juzgada plausible con intervalo. |
+| `rule_differences.csv` | Los contrastes de los dos análisis anteriores: conservados − omitidos y un término − conjunción, con intervalo y la marca de los que tienen menos de 30 sonidos en un grupo. |
 | `disagreements.csv` | Ítems en que los anotadores no coinciden. Es lo que se revisa tras el piloto. Con `--agreement-only` no lleva los ítems añadidos. |
 | `external_systems.csv` | Solo con la clave ampliada: una fila por sistema externo, con la proporción de sus nodos juzgados, su precisión con las dos cotas y los sonidos plausibles que propone dentro y fuera del pool. |
 | `automatic_vs_human.csv` | Solo con `--per-image`: F1 contra pseudo-referencia y F1 contra el consenso humano por sistema, y su correlación por imagen. |
@@ -349,6 +352,7 @@ Lista completa:
 - Escena: proporción de etiquetas juzgadas correctas por fuente (Places365 y VLM), con diferencias pareadas, y si la métrica automática de escena separa las etiquetas correctas de las incorrectas.
 - Desglose por grupo de escena, diciendo cuántas imágenes tiene cada grupo.
 - Motivos de implausibilidad por sistema y por nodo (fuente ausente, inactiva, lugar).
+- Plausibilidad de los nodos de regla que el MLLM conserva frente a los que omite, y precisión por tipo de regla: dos análisis secundarios, definidos más abajo.
 - Línea base: tasa de plausibilidad de los sonidos aleatorios.
 - Cuántas imágenes tienen tres valoraciones y cuántas dos.
 - Todo lo anterior sin A1, y solo con A1 y A2 bajo las dos reglas de empate.
@@ -364,6 +368,30 @@ Lista completa:
 - Para el baseline zero-shot, que puntúa todos los nodos, se reporta además el AUC de su puntuación sobre los sonidos del pool original, que tienen tres valoraciones: por imagen, entre los sonidos plausibles y los no plausibles (lectura amplia), promediado sobre las imágenes que tienen de los dos, con intervalo por bootstrap sobre imágenes. Mide si ordena bien candidatos ajenos, no lo que propondría por sí mismo.
 
 Un sistema que se evalúe cuando la anotación ya esté en marcha no se puede añadir así. Para él vale la regla sin ampliación: proporción de nodos juzgados, precisión sobre los juzgados con sus dos cotas, y fuera de las comparaciones.
+
+**Dos análisis secundarios.** Se fijaron el 11 de diciembre de 2026, antes de recibir ningún fichero de anotación del estudio. Usan las mismas anotaciones: no añaden ítems ni trabajo. No cambian los cuatro resultados principales y se ejecutan en todas las variantes de la lista de análisis.
+
+*Reglas que el MLLM conserva y reglas que omite.* La evaluación automática muestra que el modelo, con la tabla delante, no devuelve todas las reglas que se cumplen. No puede decir si lo que deja fuera es peor que lo que conserva.
+
+- Para cada modelo se comparan dos sistemas del pool que parten de los mismos términos visuales: las reglas ejecutadas en código (`gemma_deterministic`, `qwen_deterministic`), que devuelven un nodo por cada regla que los términos cumplen, y las reglas ejecutadas por el modelo (`gemma_vlm_rules`, `qwen_vlm_rules`).
+- En las imágenes en que los dos tienen predicción, los nodos de las reglas en código se parten en **conservados** (el modelo también los devolvió) y **omitidos** (no los devolvió). Todos están en el pool y tienen juicio. Aparte se cuentan los **añadidos**: nodos que el modelo devolvió sin que su regla se cumpla.
+- Medida: proporción de nodos juzgados plausibles en cada grupo, como cociente de sumas sobre imágenes, con intervalo por bootstrap sobre imágenes. La lectura amplia es la principal; se da también la estricta.
+- Contraste: la diferencia conservados − omitidos, una por modelo, con su intervalo. Los dos grupos se remuestrean con las mismas imágenes.
+- Cómo se lee, decidido de antemano. Diferencia positiva con un intervalo que excluye el cero: el modelo deja fuera sobre todo sonidos menos plausibles, la omisión es selectiva. Intervalo que incluye el cero: no hay evidencia de que lo sea, y la omisión se lee como reglas sin ejecutar. Diferencia negativa: deja fuera sonidos más plausibles que los que conserva.
+- Se da además lo mismo solo con los nodos cuya evidencia citada se juzgó presente, que separa el error de percepción del de la regla, y los motivos de los nodos no plausibles de cada grupo.
+- Lo que no dice: por qué el modelo omite una regla. Los dos grupos tienen mezclas distintas de reglas, así que la diferencia describe los sonidos y no prueba que el modelo valore la plausibilidad.
+- Los nodos se toman como quedaron guardados. Los cinco que el validador guardó como otro sonido en estas 300 imágenes (cuatro de Qwen, uno de Gemma) no se corrigen.
+
+*Precisión por tipo de regla.* Cada nodo tiene una sola regla. Su tipo es la forma de esa regla tal como la ejecuta el repositorio (`metrics/audioset_leaf_vocab.py`, con los alias de términos): **un término** (199 reglas), **alternativas** (uno de varios términos, 27) o **conjunción** (dos o tres condiciones a la vez, 14).
+
+- Medida: proporción de nodos juzgados plausibles en cada tipo, con intervalo por bootstrap sobre imágenes; lectura amplia y estricta.
+- Filas: cada uno de los ocho sistemas, la pseudo-referencia y el conjunto de sonidos propuestos (cada sonido que algún sistema o la pseudo-referencia propuso para una imagen, contado una vez; no entran los aleatorios).
+- La fila de la pseudo-referencia es la que aísla la tabla: sus términos vienen de las anotaciones de Visual Genome y no de un sistema. En la generación libre los nodos no salen de reglas, y el tipo es solo una propiedad del nodo.
+- Para los sistemas que citan evidencia se da también solo con los nodos cuya evidencia se juzgó presente.
+- Contraste: la diferencia un término − conjunción, con su intervalo, en cada fila.
+- **Un tipo con menos de 30 sonidos en una fila se reporta con su recuento y no se interpreta.** El pool del estudio tiene 2.808 sonidos de reglas de un término, 654 de alternativas y 159 de conjunción (12 nodos distintos, en 119 imágenes), aleatorios incluidos; cada sistema tendrá menos.
+
+Fuera de la diferencia conservados − omitidos en la lectura amplia, las cifras de estos dos análisis son descriptivas. No llevan p ni corrección por multiplicidad.
 
 Los intervalos de confianza se calculan remuestreando imágenes, no juicios, porque los ítems de una misma imagen no son independientes.
 

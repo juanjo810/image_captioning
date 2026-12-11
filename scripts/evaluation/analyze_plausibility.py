@@ -45,6 +45,17 @@ precision on the judged ones with its two bounds, coverage of the original
 pool). An added sound counts as judged when at least ``--min-ratings-extra``
 annotators rated it.
 
+Two secondary analyses, fixed in the protocol before annotation:
+
+- Rules kept and rules left out. Rule execution in code returns every rule the
+  visual terms satisfy; the model, given the same terms and the rule table,
+  returns some of them. The sounds of the satisfied rules are split into those
+  the model also returned (kept) and those it left out (omitted), and the share
+  judged plausible is compared between the two groups. All of them are in the
+  pool, because rule execution in code is one of its systems.
+- Precision by type of rule: a single term, one of several alternative terms,
+  or a conjunction of terms, as the repository executes the table.
+
 Recall is computed over the pool: every sound some system or the
 pseudo-reference proposed for the image, plus the random ones. Plausible sounds
 nobody proposed are not in the pool, so this recall is an upper bound of the
@@ -112,6 +123,19 @@ EXTERNAL_METRICS = {
     "plausible_sounds_per_image": ("tp_len", "has"),
     "plausible_sounds_outside_pool_per_image": ("tp_new_len", "has"),
 }
+# Secondary analyses fixed before annotation (docs/plausibility_study.md).
+# Rules kept and left out: for each model, the system that executes the rules in
+# code and the one where the model executes them, on the same visual terms.
+RULE_EXECUTION_PAIRS = (("gemma", "gemma_deterministic", "gemma_vlm_rules"),
+                        ("qwen", "qwen_deterministic", "qwen_vlm_rules"))
+RULE_TYPES = ("single_term", "alternatives", "conjunction")
+RULE_METRICS = {
+    "precision_lenient": ("tp_len", "n"),
+    "precision_strict": ("tp_str", "n"),
+    "precision_lenient_evidence_seen": ("tp_len_seen", "n_seen"),
+}
+# A group with fewer sounds than this is reported with its count and not interpreted.
+MIN_SOUNDS_TO_INTERPRET = 30
 # The comparisons of the automatic evaluation; those naming a system that is
 # not in the key are skipped.
 DEFAULT_COMPARISONS = [
@@ -254,6 +278,21 @@ def ratio(numerator: float, denominator: float) -> float | None:
     return numerator / denominator if denominator else None
 
 
+def rule_types(path: str | None = None) -> dict[str, str]:
+    """Type of the rule of each node of the table, as the repository executes it
+    (``all_of`` of ``metrics.audioset_leaf_vocab``, term aliases included): one
+    term, one of several alternative terms, or a conjunction of groups."""
+    from metrics.audioset_leaf_vocab import audioset_leaf_rules
+
+    types: dict[str, str] = {}
+    for rule in audioset_leaf_rules(path):
+        if len(rule.all_of) >= 2:
+            types[rule.id] = "conjunction"
+        else:
+            types[rule.id] = "single_term" if len(rule.all_of[0]) == 1 else "alternatives"
+    return types
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -287,6 +326,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--compare", action="append", default=[], metavar="A:B",
                         help="Paired comparison A - B between two systems of the key (or pseudo_reference, "
                              "random_baseline). Repeatable. Default: the comparisons of the automatic evaluation.")
+    parser.add_argument("--rules", default=None,
+                        help="Rule table, to class each sound by the type of its rule. Default: the table of the repository.")
     parser.add_argument("--n-boot", type=int, default=5000)
     parser.add_argument("--ci", type=float, default=0.95)
     parser.add_argument("--seed", type=int, default=0)
@@ -706,6 +747,125 @@ def main(argv: list[str] | None = None) -> None:
             row[name + "_ci_low"], row[name + "_ci_high"] = ci_of(samples(a, name, EXTERNAL_METRICS))
         external_rows.append(row)
 
+    # ---- secondary analyses fixed before annotation -----------------------------
+    # Both use the consensus of the sounds of the study and the bootstrap drawn
+    # above; no random numbers are drawn here, so the rest does not depend on them.
+    rule_cols = ("n", "tp_len", "tp_str", "n_seen", "tp_len_seen")
+    reason_keys = ("absent", "inactive", "place", "other", "mixed", "none")
+
+    def count_sound(a: dict[str, np.ndarray], j: int, image_id: str, node: str, evidence: list[str],
+                    reason_counter: Counter | None = None) -> None:
+        plausible = lenient[image_id][node]
+        a["n"][j] += 1
+        a["tp_len"][j] += plausible
+        a["tp_str"][j] += strict[image_id][node]
+        known = [t for t in evidence if t in present[image_id]]
+        if known and all(present[image_id][t] for t in known):     # every cited term was judged present
+            a["n_seen"][j] += 1
+            a["tp_len_seen"][j] += plausible
+        if reason_counter is not None and not plausible:
+            given = [reasons[image_id][node][x] for x in reasons[image_id][node]]
+            top = Counter(given).most_common(2)
+            reason_counter["mixed" if len(top) > 1 and top[0][1] == top[1][1] else (top[0][0] if top else "none")] += 1
+
+    def rule_stats(a: dict[str, np.ndarray]) -> dict[str, Any]:
+        stats: dict[str, Any] = {"n_sounds": int(a["n"].sum()),
+                                 "too_few_to_interpret": bool(a["n"].sum() < MIN_SOUNDS_TO_INTERPRET),
+                                 "n_sounds_evidence_seen": int(a["n_seen"].sum())}
+        for name in RULE_METRICS:
+            stats[name] = value(a, name, RULE_METRICS)
+            stats[name + "_ci_low"], stats[name + "_ci_high"] = ci_of(samples(a, name, RULE_METRICS))
+        return stats
+
+    rule_difference_rows = []
+
+    def add_differences(analysis: str, system: str, label_a: str, label_b: str,
+                        a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> None:
+        """A - B on the same images: both groups are resampled together."""
+        for metric, (_, den) in RULE_METRICS.items():
+            va, vb = value(a, metric, RULE_METRICS), value(b, metric, RULE_METRICS)
+            row = {"analysis": analysis, "system": system, "group_a": label_a, "group_b": label_b, "metric": metric,
+                   "n_a": int(a[den].sum()), "n_b": int(b[den].sum()), "value_a": va, "value_b": vb,
+                   "diff": None, "ci_low": None, "ci_high": None, "ci_excludes_zero": None,
+                   "too_few_to_interpret": bool(min(a[den].sum(), b[den].sum()) < MIN_SOUNDS_TO_INTERPRET)}
+            if va is not None and vb is not None:
+                low, high = ci_of(samples(a, metric, RULE_METRICS) - samples(b, metric, RULE_METRICS))
+                row.update({"diff": va - vb, "ci_low": low, "ci_high": high,
+                            "ci_excludes_zero": None if low is None else bool(low > 0 or high < 0)})
+            rule_difference_rows.append(row)
+
+    # Rules the model kept and rules it left out. Same visual terms, same rules:
+    # the code returns every satisfied rule, the model returns some of them.
+    omission_groups = ("kept", "omitted", "added")
+    omission_pairs = [pair for pair in RULE_EXECUTION_PAIRS if pair[1] in key["systems"] and pair[2] in key["systems"]]
+    omission_arrays = {(m, g): {c: np.zeros(n_img) for c in rule_cols} for m, _, _ in omission_pairs for g in omission_groups}
+    omission_reasons = {(m, g): Counter() for m, _, _ in omission_pairs for g in omission_groups}
+    omission_images = Counter()
+    for j, image_id in enumerate(images):
+        entries = key_images[image_id]["systems"]
+        for m, in_code, in_model in omission_pairs:
+            if not (entries[in_code]["has_prediction"] and entries[in_model]["has_prediction"]):
+                continue
+            omission_images[m] += 1
+            satisfied, returned = entries[in_code]["nodes"], entries[in_model]["nodes"]
+            for node, evidence in satisfied.items():
+                if node in lenient[image_id]:
+                    group = "kept" if node in returned else "omitted"
+                    count_sound(omission_arrays[(m, group)], j, image_id, node, evidence, omission_reasons[(m, group)])
+            for node, evidence in returned.items():
+                if node not in satisfied and node in lenient[image_id]:     # returned with no satisfied rule
+                    count_sound(omission_arrays[(m, "added")], j, image_id, node, evidence, omission_reasons[(m, "added")])
+    omission_rows = []
+    for m, in_code, in_model in omission_pairs:
+        rule_sounds = float(sum(omission_arrays[(m, g)]["n"].sum() for g in ("kept", "omitted")))
+        for group in omission_groups:
+            a = omission_arrays[(m, group)]
+            implausible = sum(omission_reasons[(m, group)].values())
+            omission_rows.append({
+                "model": m, "rules_in_code": in_code, "rules_in_model": in_model, "group": group,
+                "n_images": omission_images[m],
+                "share_of_satisfied_rules": None if group == "added" else ratio(float(a["n"].sum()), rule_sounds),
+                **rule_stats(a), "n_implausible": implausible,
+                **{"reason_" + k: (omission_reasons[(m, group)][k] / implausible if implausible else None) for k in reason_keys}})
+        add_differences("kept_vs_omitted", m, "kept", "omitted", omission_arrays[(m, "kept")], omission_arrays[(m, "omitted")])
+
+    # Precision by type of rule. Every system, the pseudo-reference, and
+    # "pool_proposed": each sound some system or the pseudo-reference proposed
+    # for an image, counted once (the set behind nodes.csv).
+    type_of = rule_types(args.rules)
+    rules_per_type = Counter(type_of.values())
+    type_systems = [s for s in systems if s != "random_baseline"] + ["pool_proposed"]
+    type_names = RULE_TYPES + ("no_rule",)
+    type_arrays = {(s, t): {c: np.zeros(n_img) for c in rule_cols} for s in type_systems for t in type_names}
+    type_nodes: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for j, image_id in enumerate(images):
+        proposed: set[str] = set()
+        for s in type_systems[:-1]:
+            if s in key["systems"] and not key_images[image_id]["systems"][s]["has_prediction"]:
+                continue
+            for node, evidence in predicted(image_id, s).items():
+                if node not in lenient[image_id]:
+                    continue
+                kind = type_of.get(node, "no_rule")
+                count_sound(type_arrays[(s, kind)], j, image_id, node, evidence)
+                type_nodes[(s, kind)].add(node)
+                proposed.add(node)
+        for node in proposed:                                 # systems cite different evidence: none is used here
+            kind = type_of.get(node, "no_rule")
+            count_sound(type_arrays[("pool_proposed", kind)], j, image_id, node, [])
+            type_nodes[("pool_proposed", kind)].add(node)
+    type_rows = []
+    for s in type_systems:
+        for kind in type_names:
+            a = type_arrays[(s, kind)]
+            if kind == "no_rule" and not a["n"].sum():
+                continue                                      # every sound of the study has a rule
+            type_rows.append({"system": s, "rule_type": kind, "n_rules_in_table": rules_per_type.get(kind, 0),
+                              "n_images": int((a["n"] > 0).sum()), "n_distinct_sounds": len(type_nodes[(s, kind)]),
+                              **rule_stats(a)})
+        add_differences("single_term_vs_conjunction", s, "single_term", "conjunction",
+                        type_arrays[(s, "single_term")], type_arrays[(s, "conjunction")])
+
     # ---- paired comparisons -------------------------------------------------
     requested = [tuple(c.split(":", 1)) for c in args.compare] if args.compare else DEFAULT_COMPARISONS
     comparison_rows = []
@@ -893,6 +1053,10 @@ def main(argv: list[str] | None = None) -> None:
         write_csv(external_rows, out / "external_systems.csv")
     write_csv(reason_rows, out / "reasons.csv")
     write_csv(node_rows, out / "nodes.csv")
+    if omission_rows:
+        write_csv(omission_rows, out / "rule_omissions.csv")
+    write_csv(type_rows, out / "by_rule_type.csv")
+    write_csv(rule_difference_rows, out / "rule_differences.csv")
     if comparison_rows:
         write_csv(comparison_rows, out / "comparisons.csv")
     if disagreement_rows:
@@ -1001,6 +1165,57 @@ def main(argv: list[str] | None = None) -> None:
     for r in reason_rows:
         lines.append("| " + " | ".join([r["system"], str(r["n_implausible_predicted"])] + [
             f"{r[k]:.0%}" if r[k] is not None else "—" for k in ("absent", "inactive", "place", "other", "mixed")]) + " |")
+
+    def diff_text(r: dict[str, Any] | None) -> str:
+        if r is None or r["diff"] is None:
+            return "—"
+        if r["too_few_to_interpret"]:                         # the figures stay in rule_differences.csv, flagged
+            return f"not interpreted ({min(r['n_a'], r['n_b'])} sounds in a group)"
+        text = f"{r['diff']:+.3f}"
+        if r["ci_low"] is not None:
+            text += f" [{r['ci_low']:+.3f}, {r['ci_high']:+.3f}]" + (" *" if r["ci_excludes_zero"] else "")
+        return text
+
+    rule_diff = {(r["analysis"], r["system"], r["metric"]): r for r in rule_difference_rows}
+    if omission_rows:
+        lines.append("\n## Rules the model kept and rules it left out\n")
+        lines.append("Secondary analysis fixed before annotation. Rule execution in code returns every rule that the visual "
+                     "terms satisfy; the model, given the same terms and the rule table, returns some of them. *Kept*: "
+                     "sounds of satisfied rules that the model also returned. *Omitted*: those it left out. *Added*: "
+                     "sounds the model returned with no satisfied rule. Share of each group judged plausible; *evidence "
+                     "seen* keeps the sounds whose cited terms were all judged present in the image.\n")
+        lines.append("| model | group | sounds | share of the satisfied rules | plausible (lenient) | plausible (strict) | "
+                     "plausible (lenient), evidence seen | implausible | of them, source inactive |")
+        lines.append("|---|---|---|---|---|---|---|---|---|")
+        for r in omission_rows:
+            lines.append("| " + " | ".join([
+                r["model"], r["group"], str(r["n_sounds"]),
+                f"{r['share_of_satisfied_rules']:.0%}" if r["share_of_satisfied_rules"] is not None else "—",
+                with_ci(r, "precision_lenient"), with_ci(r, "precision_strict"), with_ci(r, "precision_lenient_evidence_seen"),
+                str(r["n_implausible"]), f"{r['reason_inactive']:.0%}" if r["reason_inactive"] is not None else "—"]) + " |")
+        lines.append(f"\nKept − omitted, same images, {pct}% CI over images; `*` marks a CI that excludes zero. A difference "
+                     f"with fewer than {MIN_SOUNDS_TO_INTERPRET} sounds in one of the groups is not interpreted.\n")
+        lines.append("| model | plausible (lenient) | plausible (strict) | plausible (lenient), evidence seen |")
+        lines.append("|---|---|---|---|")
+        for m, _, _ in omission_pairs:
+            lines.append("| " + " | ".join([m] + [diff_text(rule_diff.get(("kept_vs_omitted", m, name))) for name in RULE_METRICS]) + " |")
+
+    lines.append("\n## Precision by type of rule\n")
+    counts_text = ", ".join(f"{rules_per_type.get(kind, 0)} {kind.replace('_', ' ')}" for kind in RULE_TYPES)
+    lines.append(f"Secondary analysis fixed before annotation. Each sound is classed by the rule of its node ({counts_text}). "
+                 "Share of the sounds of each type judged plausible (lenient reading), with the number of sounds. "
+                 "`pool_proposed` counts once each sound that some system or the pseudo-reference proposed for an image. "
+                 f"A type with fewer than {MIN_SOUNDS_TO_INTERPRET} sounds (†) is not interpreted. `by_rule_type.csv` has the "
+                 "strict reading and the sounds whose evidence was seen.\n")
+    lines.append("| system | " + " | ".join(kind.replace("_", " ") for kind in RULE_TYPES) + " | single term − conjunction |")
+    lines.append("|---|" + "---|" * (len(RULE_TYPES) + 1))
+    type_cell = {(r["system"], r["rule_type"]): r for r in type_rows}
+    for s in type_systems:
+        cells = []
+        for kind in RULE_TYPES:
+            r = type_cell[(s, kind)]
+            cells.append(f"{with_ci(r, 'precision_lenient')} (n = {r['n_sounds']})" + (" †" if r["too_few_to_interpret"] else ""))
+        lines.append("| " + " | ".join([s] + cells + [diff_text(rule_diff.get(("single_term_vs_conjunction", s, "precision_lenient")))]) + " |")
 
     lines.append("\n## Most frequent sounds in the pool\n")
     lines.append("| sound | images | plausible (lenient) | plausible (strict) | mean rating (1 Sí – 4 No) | most common reason |")
