@@ -212,6 +212,8 @@ Cada anotador recibe un código (`A1`, `A2`, `A3`, `A4`) y lo usa siempre, en el
 
 ### Fases
 
+La fase 1 no se cumplió: ver «Desviación del protocolo: el estudio se hizo sin piloto».
+
 1. **Piloto.** Los cuatro anotadores hacen las 30 imágenes del piloto, cada uno por su cuenta. Se analiza con `--agreement-only`, se revisan juntos los desacuerdos y se ajusta esta guía si hace falta. Las respuestas del piloto no entran en los resultados. Es el único conjunto que valoran los cuatro, así que es también el único en que se puede comparar a A3 con A4.
 2. **Estudio.** A1 y A2 hacen las 300 imágenes; A3, la parte 1; A4, la parte 2. Cada uno por su cuenta, sin comentar casos con los demás, y entrega su CSV. A3 y A4 siguen el orden de la página. Si se quiere mirar cómo va el acuerdo a mitad, también con `--agreement-only`.
 3. **Análisis.** Cuando todos han terminado: acuerdo, consenso y métricas por sistema y por fuente de escena.
@@ -328,6 +330,66 @@ Se fija antes de ver los resultados, sobre el alfa de la lectura amplia de los s
 Krippendorff propone 0,80 como umbral de fiabilidad y 0,667 como mínimo para sacar conclusiones tentativas. Con 30 imágenes el intervalo del alfa es ancho, así que el valor se lee junto a su intervalo. El alfa de objetos y el de etiquetas de escena se miran igual, pero no deciden: si salen bajos, se aclara su parte de la guía.
 
 Con más de dos anotadores la tabla de acuerdo trae también el alfa de cada par. Si el alfa conjunto no llega a 0,67 pero sí llega al quitar a un anotador (se comprueba pasando solo los ficheros de los demás), el piloto lo repite solo ese anotador, después de revisar con él sus desacuerdos. Los demás pasan al estudio.
+
+### Desviación del protocolo: el estudio se hizo sin piloto
+
+Anotado el 18 de diciembre de 2026, con el fichero completo de A2 recibido y antes de calcular ningún acuerdo. Los apartados anteriores se dejan como estaban, para que conste lo que se había previsto.
+
+**Qué pasó.** Los anotadores pasaron directamente al estudio. A2, A3 y A4 no hicieron las 30 imágenes del piloto, así que el criterio del apartado anterior no se evaluó y no hubo revisión conjunta de los desacuerdos. A1 había anotado el piloto el 19 de noviembre, al probar las herramientas.
+
+**Qué cambia.**
+
+- La guía de la Parte 2 queda congelada en la versión que se entregó. No se toca mientras dure la anotación.
+- El acuerdo se mide sobre las 300 imágenes del estudio, con las mismas medidas.
+- El umbral de 0,67 deja de ser un criterio de paso y se convierte en un criterio de lectura. Se aplica al alfa de la lectura amplia de los sonidos, con todos los anotadores. Con 0,67 o más, los resultados se interpretan. Por debajo, se reportan con su acuerdo y no se saca de ellos ninguna conclusión. No hay segunda ronda: la anotación no se repite.
+- No se excluye a ningún anotador del resultado principal. El acuerdo por pares se reporta, y las variantes ya fijadas en «Analizar» siguen igual.
+- Mientras A1 no haya entregado su fichero completo, no se ejecuta ningún análisis con sus respuestas, porque es quien coordina el estudio. Del acuerdo entre los demás anotadores solo se le comunica el valor del alfa, no la lista de desacuerdos ni la distribución de respuestas de nadie.
+
+**Qué se pierde.**
+
+- La ronda de aclaración de la guía, y la posibilidad de que un anotador que se aparte de los demás repita el piloto.
+- La comparación entre el acuerdo del piloto, que los cuatro habrían anotado con la misma página, y el del estudio. Era la comprobación parcial del efecto de anotar con la página original (A2) o con la ampliada (los demás).
+- Una medida del acuerdo entre A3 y A4, que en el estudio no comparten imágenes.
+
+**Qué se cuenta en el artículo.** Que no hubo piloto ni ronda de calibración y que la formación de los anotadores fue solo la guía; el acuerdo medido sobre el estudio, global y por pares; y la regla de lectura anterior, con la fecha en que se fijó.
+
+### Resultado del acuerdo y análisis añadido: cuatro lecturas
+
+Anotado el 20 de diciembre de 2026. En ese momento se conocían el acuerdo entre A1 y A2 y su diagnóstico. No se había calculado ninguna tabla por sistema y la clave no había salido del contenedor.
+
+**Acuerdo.** A1 y A2 terminaron las 300 imágenes. No hay ficheros de A3 ni de A4, y el corte de datos del artículo es este. El alfa de la lectura amplia de los sonidos es 0,412 [0,365, 0,457]: el criterio de lectura no se cumple. El de la presencia de objetos es 0,803 [0,777, 0,828]. En los sonidos el desacuerdo va en una dirección: de los 982 en que no coinciden, 926 son plausibles solo para A2.
+
+**Qué se mantiene.** La regla: el análisis de consenso previsto se reporta con su acuerdo y no se concluye nada de él. No se recodifica a ningún anotador, no se quita ningún ítem y no se cambia la medida de acuerdo.
+
+**Qué se añade.** Un análisis de sensibilidad, decidido después de ver el acuerdo, que se presenta como exploratorio. La pregunta deja de ser cuánto de lo que propone cada sistema es plausible y pasa a ser si las comparaciones entre sistemas dependen del criterio con que se juzga. El mismo análisis se ejecuta con cuatro lecturas de las anotaciones:
+
+| Lectura | Qué cuenta como plausible, presente o correcto | Cómo se ejecuta |
+| --- | --- | --- |
+| `A1` | Lo que dice A1 | Solo su fichero, con `--min-annotators 1 --min-ratings-extra 1` |
+| `A2` | Lo que dice A2 | Solo su fichero, con `--min-annotators 1` |
+| `ambos` | Lo que dicen los dos | Los dos ficheros, con `--ties negative` |
+| `alguno` | Lo que dice al menos uno | Los dos ficheros, con `--ties positive` |
+
+`ambos` y `alguno` son las dos reglas de empate que ya estaban previstas. Cualquier forma de resolver los desacuerdos de A1 y A2, ítem a ítem, da un resultado entre las dos.
+
+**Qué se compara.** Los contrastes que el análisis ya tenía fijados, sin añadir ninguno: las ocho comparaciones pareadas entre sistemas, las comparaciones entre fuentes de escena y los contrastes de los dos análisis secundarios (conservados − omitidos; un término − conjunción). Los reúne `compare_plausibility_readings.py`, que solo lee las cuatro carpetas de salida.
+
+**Regla de lectura, fijada antes de ver ninguna tabla por sistema.** Cada contraste queda en una de cuatro clases:
+
+- **Robusto:** el mismo signo en las cuatro lecturas, y el intervalo excluye el cero en las cuatro.
+- **Misma dirección:** el mismo signo en las cuatro, pero algún intervalo incluye el cero.
+- **Depende del criterio:** el signo cambia entre lecturas.
+- **No se interpreta:** falta en alguna lectura, o algún grupo tiene menos de 30 sonidos en alguna.
+
+Solo de los contrastes robustos se dice que no dependen de quién juzga. La lectura amplia de «plausible» sigue siendo la principal. Los niveles absolutos, como la precisión de cada sistema, se dan en las cuatro lecturas y no se interpretan. Los intervalos no llevan corrección por multiplicidad: la clasificación es descriptiva y se reporta cuántos contrastes caen en cada clase.
+
+Se reporta además la tau-b de Kendall entre el orden en que A1 y A2 ponen los ocho sistemas, en precisión, cobertura, fidelidad de la evidencia y F1.
+
+**Sistemas externos.** Sus sonidos añadidos solo los valoró A1. Se reportan en la lectura `A1`, como el juicio de un solo anotador, que además conoce el diseño. En las otras tres quedan sin juzgar y entran en las cotas. No entran en la regla de las cuatro lecturas.
+
+**Qué no dice este análisis.** No mide la fiabilidad ni la sustituye. Cada lectura individual es el juicio de una persona. Que un contraste sea robusto dice que A1 y A2 coinciden en su dirección, no que haya una referencia fiable de plausibilidad.
+
+**Cegado.** A partir de aquí A1 ve tablas por sistema, y no anota en ninguna ronda posterior. Si llega el fichero de A3, se analiza aparte, y A3 sigue sin conocer el diseño ni los resultados.
 
 ### Qué se reporta
 
