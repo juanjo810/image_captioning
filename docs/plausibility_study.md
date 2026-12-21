@@ -313,6 +313,7 @@ Escribe en `--output-dir`:
 | `rule_omissions.csv` | Por modelo y grupo (conservados, omitidos, añadidos): número de sonidos, proporción juzgada plausible con intervalo y motivos de los no plausibles. |
 | `by_rule_type.csv` | Por sistema y tipo de regla (un término, alternativas, conjunción): número de sonidos y proporción juzgada plausible con intervalo. |
 | `rule_differences.csv` | Los contrastes de los dos análisis anteriores: conservados − omitidos y un término − conjunción, con intervalo y la marca de los que tienen menos de 30 sonidos en un grupo. |
+| `score_ranking.csv` | Solo con `--scores NOMBRE=fichero.npz`: para un sistema que puntúa todos los sonidos, el AUC por imagen de su puntuación entre los sonidos del pool juzgados plausibles y los no plausibles, con intervalo; con el pool entero y sin los sonidos aleatorios. |
 | `disagreements.csv` | Ítems en que los anotadores no coinciden. Es lo que se revisa tras el piloto. Con `--agreement-only` no lleva los ítems añadidos. |
 | `external_systems.csv` | Solo con la clave ampliada: una fila por sistema externo, con la proporción de sus nodos juzgados, su precisión con las dos cotas y los sonidos plausibles que propone dentro y fuera del pool. |
 | `automatic_vs_human.csv` | Solo con `--per-image`: F1 contra pseudo-referencia y F1 contra el consenso humano por sistema, y su correlación por imagen. |
@@ -390,6 +391,31 @@ Se reporta además la tau-b de Kendall entre el orden en que A1 y A2 ponen los o
 **Qué no dice este análisis.** No mide la fiabilidad ni la sustituye. Cada lectura individual es el juicio de una persona. Que un contraste sea robusto dice que A1 y A2 coinciden en su dirección, no que haya una referencia fiable de plausibilidad.
 
 **Cegado.** A partir de aquí A1 ve tablas por sistema, y no anota en ninguna ronda posterior. Si llega el fichero de A3, se analiza aparte, y A3 sigue sin conocer el diseño ni los resultados.
+
+### Enmienda: se espera a A3 y A4 hasta el 26 de diciembre
+
+Anotado el 21 de diciembre de 2026, después de ver los resultados de A1 y A2 y antes de recibir ningún fichero de A3 o de A4.
+
+**Qué cambia.** El apartado anterior daba por cerrado el corte de datos y mandaba analizar aparte lo que llegara después. El corte se deja abierto hasta el 26 de diciembre de 2026 para los ficheros de A3 y de A4. Lo que llegue hasta ese día entra en el artículo. Si no llega nada, el estudio queda como estaba el 20 de diciembre.
+
+**Por qué hay que declararlo.** La decisión de esperar se tomó conociendo los resultados de A1 y A2. A3 y A4 no conocen el diseño ni esos resultados, y no se les cuentan hasta que entreguen.
+
+**Cómo se usan sus ficheros, fijado antes de recibirlos.**
+
+- Se ejecuta el análisis previsto desde el principio: todos los ficheros, mayoría de las valoraciones que tenga cada ítem y `--ties negative`. Las imágenes sin tercera valoración se quedan con dos.
+- Vale la misma regla de lectura: alfa de la lectura amplia de los sonidos con todos los anotadores. Con 0,67 o más, los resultados se interpretan; por debajo, se reportan y no se concluye nada.
+- La variante «sin A1», que ya estaba prevista, es el consenso de los anotadores que no conocen el diseño (A2 con A3 o con A4), sobre las imágenes que A3 o A4 hayan completado. Se lee con su propio alfa y con el mismo umbral. Esta regla es nueva y se fija conociendo el acuerdo entre A1 y A2.
+- El acuerdo por pares se reporta. Dice si un segundo anotador que no conoce el diseño coincide más con A2 o con A1.
+- Los sonidos añadidos para los sistemas externos pasan a tener dos valoraciones en las imágenes de A3 y A4, y se puntúan con la regla original.
+- El análisis de las cuatro lecturas del 20 de diciembre se reporta como se hizo, con A1 y A2. No se repite con otras lecturas.
+- No se excluye a nadie y valen los ficheros parciales: quien no termine entrega lo que tenga, anotado en el orden de la página.
+
+**El AUC del baseline zero-shot.** Estaba previsto desde antes de anotar (apartado «Sistemas que no están en el pool») y faltaba la opción que lo calcula. Se programó el 21 de diciembre (`--scores`) con la definición ya fijada: por imagen, AUC de la puntuación entre los sonidos del pool original juzgados plausibles y los juzgados no plausibles, en la lectura amplia; media sobre las imágenes que tienen de los dos; intervalo por bootstrap sobre imágenes. Lo que se concreta aquí, antes de calcularlo con datos del estudio:
+
+- Se calcula en las cuatro lecturas del 20 de diciembre y, si llegan ficheros de A3 o A4, en el análisis previsto.
+- Se da también sin los sonidos aleatorios, que son negativos fáciles. La cifra principal es la del pool entero, que es la que estaba fijada.
+- El sistema ordena por encima del azar en una lectura si el intervalo excluye 0,5. Se dice que no depende de quién juzga solo si lo excluye en las cuatro.
+- Mide cómo ordena candidatos que propusieron otros, no lo que propondría él.
 
 ### Qué se reporta
 

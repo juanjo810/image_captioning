@@ -178,12 +178,23 @@ def main(argv: list[str] | None = None) -> None:
         rank_rows.append({"reading_a": rank_pair[0], "reading_b": rank_pair[1], "figure": figure, "n_systems": len(pairs),
                           "kendall_tau_b": kendall_tau_b([p[0] for p in pairs], [p[1] for p in pairs]) if len(pairs) > 1 else None})
 
+    # ---- rankers (score_ranking.csv, when the readings were run with --scores) --
+    score_rows = []
+    for name, folder in readings.items():
+        for source in read_rows(folder / "score_ranking.csv"):
+            score_rows.append({"scorer": source["scorer"], "pool": source["pool"], "reading": name,
+                               **{f: number(source.get(f)) for f in
+                                  ("n_images_auc_lenient", "auc_lenient", "auc_lenient_ci_low", "auc_lenient_ci_high",
+                                   "n_images_auc_strict", "auc_strict", "auc_strict_ci_low", "auc_strict_ci_high")}})
+
     # ---- write ----------------------------------------------------------------
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
     write_csv(contrast_rows, out / "readings_contrasts.csv")
     write_csv(system_rows, out / "readings_systems.csv")
     write_csv(rank_rows, out / "readings_rank_agreement.csv")
+    if score_rows:
+        write_csv(score_rows, out / "readings_scores.csv")
 
     def cell_text(row: dict[str, Any], name: str) -> str:
         diff = row[f"diff_{name}"]
@@ -227,6 +238,25 @@ def main(argv: list[str] | None = None) -> None:
     lines.append("|---|---|---|")
     for r in rank_rows:
         lines.append(f"| {r['figure']} | {r['n_systems']} | {_fmt(r['kendall_tau_b'])} |")
+    if score_rows:
+        lines.append("\n## Rankers under each reading\n")
+        lines.append("AUC, per image, of a system's score between the sounds of the pool judged plausible and those judged "
+                     "not plausible (lenient reading); 0.5 is chance. It is above chance under a reading when its CI "
+                     "excludes 0.5.\n")
+        lines.append("| scorer | pool | " + " | ".join(names) + " |")
+        lines.append("|---|---|" + "---|" * len(names))
+        score_cell = {(r["scorer"], r["pool"], r["reading"]): r for r in score_rows}
+        for scorer, pool in dict.fromkeys((r["scorer"], r["pool"]) for r in score_rows):
+            cells = []
+            for name in names:
+                r = score_cell.get((scorer, pool, name))
+                if r is None or r["auc_lenient"] is None:
+                    cells.append("—")
+                elif r["auc_lenient_ci_low"] is None:
+                    cells.append(_fmt(r["auc_lenient"]))
+                else:
+                    cells.append(f"{_fmt(r['auc_lenient'])} [{_fmt(r['auc_lenient_ci_low'])}, {_fmt(r['auc_lenient_ci_high'])}]")
+            lines.append("| " + " | ".join([scorer, pool] + cells) + " |")
     summary = "\n".join(lines) + "\n"
     (out / "summary.md").write_text(summary, encoding="utf-8")
     print(summary)

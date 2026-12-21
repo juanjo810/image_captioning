@@ -56,6 +56,13 @@ Two secondary analyses, fixed in the protocol before annotation:
 - Precision by type of rule: a single term, one of several alternative terms,
   or a conjunction of terms, as the repository executes the table.
 
+Rankers. For a system that scores every sound of the vocabulary (``--scores``),
+the script reports whether the score orders the sounds of the pool as the
+annotators judged them: per image, the AUC of the score between the sounds
+judged plausible and those judged not plausible, averaged over the images that
+have both. The rule was fixed in the protocol before annotation for systems
+outside the pool.
+
 Recall is computed over the pool: every sound some system or the
 pseudo-reference proposed for the image, plus the random ones. Plausible sounds
 nobody proposed are not in the pool, so this recall is an upper bound of the
@@ -328,6 +335,11 @@ def main(argv: list[str] | None = None) -> None:
                              "random_baseline). Repeatable. Default: the comparisons of the automatic evaluation.")
     parser.add_argument("--rules", default=None,
                         help="Rule table, to class each sound by the type of its rule. Default: the table of the repository.")
+    parser.add_argument("--scores", action="append", default=[], metavar="NAME=FILE",
+                        help="Scores of a system that scores every sound of the vocabulary: an .npz with image_ids, "
+                             "node_ids and a matrix named scores or cosine, images x sounds, higher = more likely "
+                             "(scores.npz of run_clip_zeroshot.py). Reports the AUC of the score, per image, between the "
+                             "sounds of the pool judged plausible and those judged not plausible. Repeatable.")
     parser.add_argument("--n-boot", type=int, default=5000)
     parser.add_argument("--ci", type=float, default=0.95)
     parser.add_argument("--seed", type=int, default=0)
@@ -866,6 +878,62 @@ def main(argv: list[str] | None = None) -> None:
         add_differences("single_term_vs_conjunction", s, "single_term", "conjunction",
                         type_arrays[(s, "single_term")], type_arrays[(s, "conjunction")])
 
+    # ---- rankers: does a score order the pooled sounds as they were judged? -----
+    # For a system that scores every sound (--scores). Per image, the AUC of its
+    # score between the sounds of the pool judged plausible and those judged not
+    # plausible; then the mean over the images that have both. The pool is the
+    # original one, so every sound has the ratings of the study. It measures how
+    # the system orders candidates proposed by others, not what it would propose.
+    score_metrics = {"auc_lenient": ("auc_len", "has_len"), "auc_strict": ("auc_str", "has_str")}
+    score_rows = []
+    for item in args.scores:
+        scorer, _, path = item.partition("=")
+        if not scorer or not path:
+            raise SystemExit(f"--scores {item}: expected NAME=FILE")
+        data = np.load(path, allow_pickle=False)
+        matrix_name = next((k for k in ("scores", "cosine") if k in data.files), None)
+        if matrix_name is None or "image_ids" not in data.files or "node_ids" not in data.files:
+            raise SystemExit(f"--scores {item}: the file needs image_ids, node_ids and a matrix named scores or cosine")
+        matrix = data[matrix_name]
+        row_of = {str(i): r for r, i in enumerate(data["image_ids"])}
+        col_of = {str(n): c for c, n in enumerate(data["node_ids"])}
+        if matrix.shape != (len(row_of), len(col_of)):
+            raise SystemExit(f"--scores {item}: the matrix is {matrix.shape}, expected {(len(row_of), len(col_of))}")
+        # "pool": every sound of the study. "pool_without_random": only those some
+        # system or the pseudo-reference proposed; the random ones are easy negatives.
+        for pool_name in ("pool", "pool_without_random"):
+            a = {c: np.zeros(n_img) for c in ("scored", "auc_len", "has_len", "auc_str", "has_str", "n_pos", "n_neg")}
+            without_score = 0
+            for j, image_id in enumerate(images):
+                if image_id not in row_of:
+                    continue
+                outside = added["sound"].get(image_id, ())
+                proposed = set(key_images[image_id]["reference_nodes"])
+                for s in key["systems"]:
+                    proposed |= set(key_images[image_id]["systems"][s]["nodes"])
+                sounds = [n for n in lenient[image_id] if n not in outside and (pool_name == "pool" or n in proposed)]
+                without_score += sum(1 for n in sounds if n not in col_of)
+                sounds = [n for n in sounds if n in col_of]
+                values = matrix[row_of[image_id], [col_of[n] for n in sounds]].astype(np.float64)
+                a["scored"][j] = 1
+                for reading, table in (("len", lenient), ("str", strict)):
+                    plausible = np.array([bool(table[image_id][n]) for n in sounds], dtype=bool)
+                    result = auc(values[plausible], values[~plausible])
+                    if result is not None:                    # the image has sounds of both kinds
+                        a["has_" + reading][j] = 1
+                        a["auc_" + reading][j] = result
+                    if reading == "len":
+                        a["n_pos"][j], a["n_neg"][j] = int(plausible.sum()), int((~plausible).sum())
+            row = {"scorer": scorer, "pool": pool_name, "n_images_with_scores": int(a["scored"].sum()),
+                   "n_images_without_scores": int(n_img - a["scored"].sum()), "sounds_without_score": without_score,
+                   "plausible_sounds_per_image": ratio(float(a["n_pos"].sum()), float(a["scored"].sum())),
+                   "not_plausible_sounds_per_image": ratio(float(a["n_neg"].sum()), float(a["scored"].sum()))}
+            for name, (_, has) in score_metrics.items():
+                row["n_images_" + name] = int(a[has].sum())
+                row[name] = value(a, name, score_metrics)
+                row[name + "_ci_low"], row[name + "_ci_high"] = ci_of(samples(a, name, score_metrics))
+            score_rows.append(row)
+
     # ---- paired comparisons -------------------------------------------------
     requested = [tuple(c.split(":", 1)) for c in args.compare] if args.compare else DEFAULT_COMPARISONS
     comparison_rows = []
@@ -1057,6 +1125,8 @@ def main(argv: list[str] | None = None) -> None:
         write_csv(omission_rows, out / "rule_omissions.csv")
     write_csv(type_rows, out / "by_rule_type.csv")
     write_csv(rule_difference_rows, out / "rule_differences.csv")
+    if score_rows:
+        write_csv(score_rows, out / "score_ranking.csv")
     if comparison_rows:
         write_csv(comparison_rows, out / "comparisons.csv")
     if disagreement_rows:
@@ -1120,6 +1190,26 @@ def main(argv: list[str] | None = None) -> None:
                 with_ci(r, "precision_lenient"), bounds, with_ci(r, "precision_strict"),
                 with_ci(r, "recall_original_pool_lenient"), _fmt(r["plausible_sounds_per_image"], 2),
                 _fmt(r["plausible_sounds_outside_pool_per_image"], 2), with_ci(r, "evidence_fidelity")]) + " |")
+
+    if score_rows:
+        lines.append("\n## Does the score of a ranker order the pooled sounds as they were judged?\n")
+        lines.append("For a system that scores every sound. Per image, the AUC of its score between the sounds of the "
+                     "original pool judged plausible and those judged not plausible: the probability that a plausible "
+                     "sound scores above one that is not (0.5 is chance). Mean over the images that have sounds of both "
+                     f"kinds, {pct}% CI over images. `pool_without_random` leaves out the random sounds, which are easy "
+                     "negatives. It measures how the system orders candidates proposed by others, not what it would "
+                     "propose itself.\n")
+        lines.append("| scorer | pool | images | AUC (lenient) | images | AUC (strict) | plausible / not plausible per image |")
+        lines.append("|---|---|---|---|---|---|---|")
+        for r in score_rows:
+            lines.append("| " + " | ".join([
+                r["scorer"], r["pool"], str(r["n_images_auc_lenient"]), with_ci(r, "auc_lenient"),
+                str(r["n_images_auc_strict"]), with_ci(r, "auc_strict"),
+                f"{_fmt(r['plausible_sounds_per_image'], 1)} / {_fmt(r['not_plausible_sounds_per_image'], 1)}"]) + " |")
+        missing = [r for r in score_rows if r["n_images_without_scores"] or r["sounds_without_score"]]
+        if missing:
+            lines.append(f"\n_{missing[0]['n_images_without_scores']} images and {missing[0]['sounds_without_score']} sounds "
+                         f"of the pool have no score for `{missing[0]['scorer']}` and were left out._")
 
     if comparison_rows:
         lines.append("\n## Paired comparisons (A − B)\n")
